@@ -111,7 +111,11 @@ struct DiagState {
   int playChunksOk = 0, playChunksTotal = 0;
   String ota = "none";
   String panicJson;         // 起動時に読んだ前回のクラッシュの要約（送ったら消す）
+  // 状態の取得（GET /status）の呼び出しの記録（0.5.1）。0.5.0 の実機で status と diag が呼ばれなくなった件の診断
+  int statusTries = 0, statusNetFail = 0, statusFail = 0, statusOk = 0;
+  uint32_t statusLastTryAt = 0, statusLastOkAt = 0;
 } dg;
+uint32_t nextStatusTry = 0;   // 状態の取得を次に試してよい時刻（失敗しても 30 秒おきに試し直す）
 // 相棒の画面の描画時間（0.5.0）。1 コマ＝塗る・重ねる・転送までの ms。診断の ui に出す
 struct UiStat {
   uint32_t frames = 0, totalMs = 0, maxMs = 0, pushMs = 0;
@@ -1092,6 +1096,13 @@ String buildDiag() {
   sc["on"] = screenOn;
   sc["dim"] = dimmed;
   sc["mode"] = mode == Mode::Idle ? "idle" : mode == Mode::Reader ? "reader" : mode == Mode::News ? "news" : mode == Mode::Map ? "map" : mode == Mode::MapList ? "maplist" : mode == Mode::Approve ? "approve" : mode == Mode::Menu ? "menu" : "setup";
+  JsonObject sg = d["status_calls"].to<JsonObject>();   // 状態の取得の記録（0.5.1）
+  sg["tries"] = dg.statusTries;
+  sg["ok"] = dg.statusOk;
+  sg["net_fail"] = dg.statusNetFail;
+  sg["fail"] = dg.statusFail;
+  sg["last_try_s_ago"] = dg.statusLastTryAt ? (millis() - dg.statusLastTryAt) / 1000 : -1;
+  sg["last_ok_s_ago"] = dg.statusLastOkAt ? (millis() - dg.statusLastOkAt) / 1000 : -1;
   JsonObject u = d["ui"].to<JsonObject>();   // 相棒の画面の描画（0.5.0）。frame_ms は塗る〜転送までの平均
   u["rain"] = rain::ready();
   u["rain_cfg"] = cfg.rain;
@@ -1156,8 +1167,12 @@ void notifyUnread() {
 void refreshStatus(bool force = false, bool quiet = false) {
   if (!cfg.ready()) return;
   if (!force && lastStatusAt && millis() - lastStatusAt < STATUS_EVERY_MS) return;
+  dg.statusTries++;
+  dg.statusLastTryAt = millis();
   if (!ensureNet(12000)) {
     connState = 2;
+    dg.statusNetFail++;
+    logErr("状態の取得: Wi-Fi につながらず");
     return;
   }
   net::Status s = net::status(cfg);
@@ -1166,6 +1181,8 @@ void refreshStatus(bool force = false, bool quiet = false) {
   if (s.ok) {
     st = s;
     connState = 1;
+    dg.statusOk++;
+    dg.statusLastOkAt = millis();
     validateOta();
     if (s.now > 1735689600) setClock(s.now, s.utcOffsetMin);
     notifyUnread();
@@ -1184,6 +1201,8 @@ void refreshStatus(bool force = false, bool quiet = false) {
     }
     maybeUpdate(s.fw);
   } else {
+    dg.statusFail++;
+    logErr(String("状態の取得に失敗: ") + s.status + " " + s.error);
     connState = s.status == 401 || s.status == 403 ? 3 : 2;
     st.ok = false;
     if (connState == 3) {
@@ -2133,6 +2152,20 @@ void loop() {
       goIdle();
       show();
     }
+  }
+
+  // 状態の取得（status と、そのついでの diag・画面の写しの依頼・更新の知らせ）は、画面が点いて待ち受けにいるあいだ 5 分ごとに行う。
+  // 起こしたときと起動時だけだと、使い続けているあいだ（画面が消えない）と、起動時の失敗の後に、永久に呼ばれない（0.5.0 の実機）。
+  // 失敗や見送りでも 30 秒は空ける
+  if (mode == Mode::Idle && screenOn && cfg.ready() && !anyInput && millis() > nextStatusTry &&
+      (lastStatusAt == 0 || millis() - lastStatusAt >= STATUS_EVERY_MS)) {
+    nextStatusTry = millis() + 30000;
+    refreshStatus();
+    if (shotPending) {
+      shotPending = false;
+      sendScreenshot();
+    }
+    show();
   }
 
   // 裏の結果を待つあいだは 30 秒ごとに知らせの有無だけ見る（待ちが無ければ今の 5 分のまま）

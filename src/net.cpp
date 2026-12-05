@@ -311,6 +311,8 @@ Status status(const Settings &s) {
   st.jobs = doc["jobs_running"] | 0;
   st.lastReply = String((const char *)(doc["last_reply"] | ""));
   st.speech = doc["speech"] | false;
+  st.modelShort = String((const char *)(doc["model"]["short"] | ""));
+  st.modelWhere = String((const char *)(doc["model"]["where"] | ""));
   st.shotRequested = doc["shot_requested"] | false;
   st.unreadReady = doc["unread"]["ready"] | false;
   st.unreadPending = doc["unread"]["pending"] | false;
@@ -484,6 +486,46 @@ int news(const Settings &s, NewsItem *out, int maxCount, String &error) {
   }
   if (n == 0) error = "いまのニュースはありません";
   return n;
+}
+
+int llmChoices(const Settings &s, LlmChoice *out, int maxCount, String &currentId, String &error) {
+  JsonDocument doc;
+  if (!getJson(s, "/models", doc, error)) return -1;
+  currentId = String((const char *)(doc["current"]["id"] | ""));
+  int n = 0;
+  for (JsonObject it : doc["models"].as<JsonArray>()) {
+    if (n >= maxCount) break;
+    out[n].id = String((const char *)(it["id"] | ""));
+    out[n].name = String((const char *)(it["name"] | ""));
+    out[n].shortName = String((const char *)(it["short"] | ""));
+    out[n].where = String((const char *)(it["where"] | "local"));
+    if (out[n].name.length()) n++;
+  }
+  if (n == 0) error = "選べる LLM がありません";
+  return n;
+}
+
+bool llmSelect(const Settings &s, const String &id, String &error) {
+  HTTPClient http;
+  if (!beginHttp(http, apiUrl(s, "/model"))) {
+    error = "住所が正しくありません";
+    return false;
+  }
+  http.setTimeout(15000);
+  http.addHeader("Content-Type", "application/json");
+  authorize(http, s);
+  JsonDocument body;
+  body["model"] = id;
+  String payload;
+  serializeJson(body, payload);
+  int code = http.PUT(payload);
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    error = detailOf(resp, code);
+    return false;
+  }
+  return true;
 }
 
 int kgNeighbors(const Settings &s, long centerId, Neighbor *out, int maxCount, String &centerName, String &error) {

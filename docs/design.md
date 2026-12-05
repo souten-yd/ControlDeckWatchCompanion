@@ -333,3 +333,22 @@ A ボタン・画面の長押しの「押して話す」はどの画面でも変
 - 直し: 待ち受けで画面が点いているあいだ、`lastStatusAt` から 5 分たつ（まだ一度も成功していなければすぐ）と `refreshStatus()` を呼ぶ。失敗しても 30 秒空けて試し直す。呼ぶと status → diag → 画面の写しの依頼の確認までが続く。
 - いつ呼ばれるか（0.5.1）: ①起動直後（setup）②画面が消えていて起こした入力のとき（前回から 5 分以上）③待ち受けで画面が点いているあいだ 5 分ごと（失敗時は 30 秒ごと）④裏の仕事の結果待ちの 30 秒ごと（status のみ・diag なし）。diag は ①〜③の成功した status のついでに 1 回。
 - 診断に `status_calls`（tries・ok・net_fail・fail・last_try_s_ago・last_ok_s_ago）を足し、失敗は errors にも残す。
+
+## 14. 0.5.2（Release の CI・画面の写しが届かない件・下の文字）
+
+### 14.1 Release の CI（`.github/workflows/build.yml`）
+- 作りは ChaosWatch の build.yml と同じ（actions/checkout@v4・setup-python@v5・actions/cache@v4・pioarduino の PlatformIO core・upload-artifact@v4・softprops/action-gh-release@v2）。push のタグ `v*`・PR・手動で走る。PR・手動はビルドと大きさの確認だけ。
+- 手順: ①`pio run -e m5-stopwatch`（単体）②ランチャー用のコンパニオン `pio run -e m5-stopwatch-launcher`。版は `PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\"<タグから v を除いた版>\""`（platformio.ini の `-DFW_VERSION` より後に効く。再定義の警告は出る）。`companion-launcher.bin`（＝そのビルドの firmware.bin）と `manifest.json`（`{"id":"companion","version":…,"size":…,"sha256":…}`）を作り、**4MB（4194304）を超えたら失敗**。③ランチャー本体 `pio run -d launcher`（区画 2.75MB 以内を確認）と `launcher/tools/make-factory-image.sh`（ランチャー＋ota_0 にコンパニオン）で `launcher-factory.bin`（USB で最初に入れる人向け。目録には載せない）。
+- タグのときだけ Release の資産に `companion-launcher.bin`・`manifest.json`・`launcher-factory.bin` を付ける。ControlDeck の取り込み（backend/app/companion/apps.py）は manifest の `id` と `<id>-launcher.bin` で選ぶ。
+- 未確認: GitHub Actions 上の実行（手元では同じ手順を launcher-offline で通し、factory 画像が出ることだけ確認）。
+
+### 14.2 画面の写しが届かない（0.5.x の実機）
+- 症状: ControlDeck が写しを頼み（status の `shot_requested: true`）ても `POST /device/screenshot` が来ない。
+- 読みで見つけた弱点（実機の再現は未）: ①写しの頼みは status でしか分からないが、status は「5 分たったときの起こし」「待ち受けで画面が点いている 5 分ごと」でしか呼ばれず、画面が消えている時間の長い使い方（待ち受けは約 45 秒で消える）では頼んでも次の status まで最大 5 分以上見に行かなかった。②`sendScreenshot()` は縮小用の絵・`createPng`（圧縮器の作業領域 約 300KB を取る）のどれかが取れないと、**理由を残さず**送らずに戻っていた（相棒の絵・音の領域が増えた 0.5.x でヒープが足りなくなる疑い）。
+- 直し: ①起こしたとき、前回の status から 60 秒以上空いていれば取り直す（それまでは 5 分）。②`createPng` が失敗したら、作業領域を使わない自前の無圧縮 PNG（RGB・約 163KB・サーバーの上限 200KB 以内）を PSRAM に組んで送る（PC で作って PIL で読めることを確認）。送信の待ちを 20 秒に。
+- 診断: `shot`（`requested`・`tries`・`ok`・`last`＝「png/stored・大きさ・http コード」または止まった段の理由）を足し、失敗は `errors` にも heap・psram の空きつきで残す。次の実機で `shot.last` を見れば原因が分かる。
+
+### 14.3 下の長い文字が丸い縁にかかる
+- 原因: 足元の 1 行目は幅 270・2 行目は幅 190 の固定で、y=418（24px）・441（16px）の位置の円の内側の弦（約 220・約 140）より広かった。
+- 直し: 位置を 408・434 に上げ、`capChord(y, h)`（円の半径 225・輪と余白を引いた弦の幅）で幅を出し、1 行目は 24→20→16 px と小さくして、それでも入らなければ「…」で省く。2 行目は 16px で省く。待ち受けの接続の印は 2 行目の実際の左端の左に置く。
+- 見本: `tools/host/make_screens.py` が同じ式・同じ順で描く。長い文の見本（16・17）を足した。`rain_preview` を `g++ -O1 -o rain_preview tools/host/rain_preview.cpp` で作り、`make_screens.py rain_preview assets/companions/rain/rain.pack <出力>` で一覧を出す。

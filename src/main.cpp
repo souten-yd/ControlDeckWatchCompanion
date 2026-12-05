@@ -114,6 +114,8 @@ struct DiagState {
   // 状態の取得（GET /status）の呼び出しの記録（0.5.1）。0.5.0 の実機で status と diag が呼ばれなくなった件の診断
   int statusTries = 0, statusNetFail = 0, statusFail = 0, statusOk = 0;
   uint32_t statusLastTryAt = 0, statusLastOkAt = 0;
+  int shotTries = 0, shotOk = 0;   // 画面の写しの記録（0.5.2）
+  String shotLast;
 } dg;
 uint32_t nextStatusTry = 0;   // 状態の取得を次に試してよい時刻（失敗しても 30 秒おきに試し直す）
 // 相棒の画面の描画時間（0.5.0）。1 コマ＝塗る・重ねる・転送までの ms。診断の ui に出す
@@ -362,16 +364,34 @@ String fitLine(const String &t, int maxW) {
   return out + "…";
 }
 
-// 足元の言葉（1 行目は状態・2 行目は小さく補足）。丸い画面の下の弦に収まる幅
-void drawCaption(const String &title, uint16_t color, const String &sub) {
+// 丸い画面の中で、高さ h の文字の帯（中心 y）がちょうど収まる幅。縁の輪（5px）と余白を引く。PC の見本（tools/host/make_screens.py）も同じ式
+int capChord(int y, int h) {
+  float dy = abs(y - CY) + h / 2.0f, r = CX - 8;
+  return dy >= r ? 0 : (int)(2.0f * sqrtf(r * r - dy * dy)) - 6;
+}
+
+// 足元の言葉（1 行目は状態・2 行目は小さく補足）。丸い画面の下の弦に収まる幅に、1 行目は大きい字から順に小さくし
+// （24→20→16）、それでも入らなければ省く。subLeft には 2 行目の左端の x を返す（印を置く用）
+constexpr int CAP_TITLE_Y = 408, CAP_SUB_Y = 434;
+void drawCaption(const String &title, uint16_t color, const String &sub, int *subLeft = nullptr) {
   cv.setTextDatum(middle_center);
-  cv.setFont(&fonts::lgfxJapanGothicP_24);
   cv.setTextColor(color);
-  cv.drawString(fitLine(title, 270), CX, 418);
+  const lgfx::IFont *fs[3] = {&fonts::lgfxJapanGothicP_24, &fonts::lgfxJapanGothicP_20, &fonts::lgfxJapanGothicP_16};
+  const int hs[3] = {24, 20, 16};
+  int k = 0;
+  for (; k < 2; k++) {
+    cv.setFont(fs[k]);
+    if (cv.textWidth(title) <= capChord(CAP_TITLE_Y, hs[k])) break;
+  }
+  cv.setFont(fs[k]);
+  cv.drawString(fitLine(title, capChord(CAP_TITLE_Y, hs[k])), CX, CAP_TITLE_Y);
+  if (subLeft) *subLeft = CX;
   if (sub.length()) {
     cv.setFont(&fonts::lgfxJapanGothicP_16);
     cv.setTextColor(C_DIM);
-    cv.drawString(fitLine(sub, 190), CX, 441);
+    String f = fitLine(sub, capChord(CAP_SUB_Y, 16));
+    cv.drawString(f, CX, CAP_SUB_Y);
+    if (subLeft) *subLeft = CX - cv.textWidth(f) / 2;
   }
 }
 
@@ -488,8 +508,9 @@ void drawIdleRain() {
   const char *label = connState == 1 ? "接続中" : connState == 2 ? "つながりません" : connState == 3 ? "鍵が無効です" : "未確認";
   sub = label;
   if (st.ok && st.jobs > 0) sub += String("  仕事 ") + st.jobs;
-  drawCaption(title, color, sub);
-  cv.fillCircle(CX - 62, 441, 5, connState == 1 ? C_OK : connState == 0 ? C_DIM : C_ERR);
+  int subLeft = CX;
+  drawCaption(title, color, sub, &subLeft);
+  cv.fillCircle(subLeft - 11, CAP_SUB_Y, 5, connState == 1 ? C_OK : connState == 0 ? C_DIM : C_ERR);
   present();
   frameDone(t0);
 }
@@ -1052,20 +1073,133 @@ void maybeUpdate(const net::FwOffer &o) {
 
 #endif
 
-// 画面の写し: 画面は必ず `cv`（スプライト）を経由して出すので、今の画面は cv にある。半分に縮めて PNG にする
+// 画面の写し: 画面は必ず `cv`（スプライト）を経由して出すので、今の画面は cv にある。半分に縮めて PNG にする。
+// createPng は圧縮器の作業領域（約 300KB）を取るので、取れない（0.5.x の実機で写しが届かなかった原因の疑い）ときは
+// 無圧縮の PNG（作業領域なし・約 163KB）を自前で組んで送る。どの段で止まったかと理由は診断（errors・shot）に残す
+namespace {
+uint32_t crcTable[256];
+void crcInit() {
+  if (crcTable[1]) return;
+  for (uint32_t n = 0; n < 256; n++) {
+    uint32_t c = n;
+    for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+    crcTable[n] = c;
+  }
+}
+uint32_t crcUpdate(uint32_t c, const uint8_t *p, size_t n) {
+  for (size_t i = 0; i < n; i++) c = crcTable[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+  return c;
+}
+void put32(uint8_t *o, uint32_t v) { o[0] = v >> 24; o[1] = v >> 16; o[2] = v >> 8; o[3] = v; }
+
+// 16bit（RGB565）のスプライトから、deflate の「無圧縮ブロック」だけの RGB PNG を PSRAM に作る。失敗は nullptr
+uint8_t *storedPng(M5Canvas &sp, size_t &outLen) {
+  crcInit();
+  const int w = sp.width(), h = sp.height();
+  const uint16_t *px = (const uint16_t *)sp.getBuffer();
+  if (!px || w < 1 || h < 1) return nullptr;
+  const size_t rowLen = 1 + (size_t)w * 3, raw = rowLen * h, blocks = (raw + 65534) / 65535;
+  const size_t idat = 2 + raw + blocks * 5 + 4, total = 8 + 25 + 12 + idat + 12;
+  uint8_t *o = (uint8_t *)ps_malloc(total);
+  if (!o) return nullptr;
+  size_t n = 0;
+  static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+  memcpy(o, sig, 8);
+  n = 8;
+  auto chunkStart = [&](uint32_t len, const char *type) {
+    put32(o + n, len);
+    memcpy(o + n + 4, type, 4);
+    n += 8;
+    return n - 4;   // CRC の対象の始まり（種別から）
+  };
+  auto chunkEnd = [&](size_t from) {
+    put32(o + n, crcUpdate(0xFFFFFFFFu, o + from, n - from) ^ 0xFFFFFFFFu);
+    n += 4;
+  };
+  size_t c0 = chunkStart(13, "IHDR");
+  put32(o + n, w); put32(o + n + 4, h);
+  o[n + 8] = 8; o[n + 9] = 2; o[n + 10] = 0; o[n + 11] = 0; o[n + 12] = 0;
+  n += 13;
+  chunkEnd(c0);
+  c0 = chunkStart(idat, "IDAT");
+  o[n++] = 0x78; o[n++] = 0x01;
+  uint32_t a1 = 1, a2 = 0;
+  size_t pos = 0;   // 無圧縮の流れ（行ごとに 先頭 1 バイトのフィルタ 0 ＋ RGB）の中の位置
+  uint8_t row[1 + 3 * 466];
+  size_t blockLeft = 0;
+  for (int y = 0; y < h; y++) {
+    row[0] = 0;
+    for (int x = 0; x < w; x++) {
+      uint16_t c = px[(size_t)y * w + x];
+      uint8_t r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+      row[1 + x * 3] = (r << 3) | (r >> 2);
+      row[2 + x * 3] = (g << 2) | (g >> 4);
+      row[3 + x * 3] = (b << 3) | (b >> 2);
+    }
+    for (size_t i = 0; i < rowLen; i++) {
+      if (blockLeft == 0) {   // 無圧縮ブロックの頭（最後なら BFINAL）
+        size_t len = min((size_t)65535, raw - pos);
+        o[n++] = pos + len >= raw ? 1 : 0;
+        o[n++] = len & 0xFF; o[n++] = len >> 8;
+        o[n++] = ~len & 0xFF; o[n++] = (~len >> 8) & 0xFF;
+        blockLeft = len;
+      }
+      o[n++] = row[i];
+      a1 = (a1 + row[i]) % 65521;
+      a2 = (a2 + a1) % 65521;
+      blockLeft--;
+      pos++;
+    }
+  }
+  put32(o + n, (a2 << 16) | a1);
+  n += 4;
+  chunkEnd(c0);
+  c0 = chunkStart(0, "IEND");
+  chunkEnd(c0);
+  outLen = n;
+  return o;
+}
+}  // namespace
+
+// 結果は dg.shotLast（診断の shot.last）にも残す
 bool sendScreenshot() {
+  dg.shotTries++;
+  auto fail = [&](const String &why) {
+    dg.shotLast = why;
+    logErr("画面の写し: " + why + " (heap " + String(ESP.getFreeHeap()) + " psram " + String(ESP.getFreePsram()) + ")");
+    return false;
+  };
   M5Canvas small(&M5.Display);
   small.setColorDepth(16);
   small.setPsram(true);
-  if (!small.createSprite(cv.width() / 2, cv.height() / 2)) return false;
+  if (!small.createSprite(cv.width() / 2, cv.height() / 2)) return fail("縮小用の絵を取れません");
   small.fillSprite(0);
   cv.pushRotateZoom(&small, small.width() / 2.0f, small.height() / 2.0f, 0, 0.5f, 0.5f);
   size_t len = 0;
-  void *png = small.createPng(&len);
-  bool ok = png && len > 0 && len < 190 * 1024 && net::postScreenshot(cfg, (const uint8_t *)png, len);
-  if (png) free(png);
+  String how = "png";
+  uint8_t *png = (uint8_t *)small.createPng(&len);
+  if (!png || len == 0) {
+    if (png) free(png);
+    how = "stored";   // 圧縮器の作業領域が取れなかった
+    png = storedPng(small, len);
+  }
   small.deleteSprite();
-  if (!ok) logErr("画面の写しを送れませんでした");
+  if (!png) return fail("PNG を作れません");
+  int code = 0;
+  bool ok = false;
+  if (len >= 200 * 1024) {
+    dg.shotLast = how + " " + String((unsigned)len) + "B が大きすぎます";
+  } else {
+    code = net::postScreenshot(cfg, png, len);
+    ok = code == 201;
+    dg.shotLast = how + " " + String((unsigned)len) + "B http " + String(code);
+  }
+  free(png);
+  if (ok) {
+    dg.shotOk++;
+  } else {
+    logErr("画面の写しを送れませんでした: " + dg.shotLast);
+  }
   return ok;
 }
 
@@ -1103,6 +1237,11 @@ String buildDiag() {
   sg["fail"] = dg.statusFail;
   sg["last_try_s_ago"] = dg.statusLastTryAt ? (millis() - dg.statusLastTryAt) / 1000 : -1;
   sg["last_ok_s_ago"] = dg.statusLastOkAt ? (millis() - dg.statusLastOkAt) / 1000 : -1;
+  JsonObject sh = d["shot"].to<JsonObject>();   // 画面の写し（0.5.2）。requested は直近の status の頼み
+  sh["requested"] = shotPending;
+  sh["tries"] = dg.shotTries;
+  sh["ok"] = dg.shotOk;
+  sh["last"] = dg.shotLast;
   JsonObject u = d["ui"].to<JsonObject>();   // 相棒の画面の描画（0.5.0）。frame_ms は塗る〜転送までの平均
   u["rain"] = rain::ready();
   u["rain_cfg"] = cfg.rain;
@@ -2050,7 +2189,9 @@ void loop() {
     bool wasOff = !screenOn;
     wake();
     if (wasOff) {
-      refreshStatus();
+      // 画面の写しの頼みは status でしか分からない。画面が消えている時間が長いと 5 分の定期の更新は起きないので、
+      // 起こしたときは 60 秒以上空いていれば取り直す（0.5.2。それまでは 5 分空かないと頼みを見に行かなかった）
+      refreshStatus(lastStatusAt != 0 && millis() - lastStatusAt >= 60000);
       show();
       if (shotPending) {
         shotPending = false;

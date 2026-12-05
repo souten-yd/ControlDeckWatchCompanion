@@ -1,0 +1,99 @@
+name: build
+
+# タグ v* で Release の資産を作る（companion-launcher.bin・manifest.json・launcher-factory.bin）。
+# push（main）・PR・手動ではビルドと大きさの確認だけ（Release へは出さない）。docs/design.md「Release の CI」。
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  firmware:
+    name: Firmware (PlatformIO, M5Stack StopWatch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'launcher/platformio.ini') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      # pioarduino の土台（arduino-esp32 3.x）は pioarduino の PlatformIO core フォークで作る（ChaosWatch と同じ）
+      - name: Install PlatformIO (pioarduino core)
+        run: |
+          python -m pip install --upgrade pip
+          pip install "https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip"
+          pio --version
+
+      - name: Build (companion, standalone)
+        run: pio run -e m5-stopwatch
+
+      # ランチャー用のコンパニオン。版はタグから（v を除く）。タグでなければ 0.0.0-<sha>。
+      # ini の -DFW_VERSION より PLATFORMIO_BUILD_FLAGS の方が後に効く（再定義の警告は出る）
+      - name: Build (companion for launcher)
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VER="0.0.0-${GITHUB_SHA::7}"; fi
+          PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${VER}\\\"" pio run -e m5-stopwatch-launcher
+          mkdir -p release
+          cp .pio/build/m5-stopwatch-launcher/firmware.bin release/companion-launcher.bin
+          SIZE=$(stat -c %s release/companion-launcher.bin)
+          SHA=$(sha256sum release/companion-launcher.bin | cut -d' ' -f1)
+          printf '{"id":"companion","version":"%s","size":%s,"sha256":"%s"}\n' "$VER" "$SIZE" "$SHA" > release/manifest.json
+          cat release/manifest.json
+          # 1 面は 4MB（partitions/launcher_16MB.csv）。超えたら失敗
+          test "$SIZE" -le 4194304
+
+      # ランチャー本体と、USB で最初に 1 回入れる人向けの 1 枚の画像（ランチャー＋コンパニオン）。目録（manifest）には載せない
+      - name: Build (launcher)
+        run: |
+          pio run -d launcher
+          LSIZE=$(stat -c %s launcher/.pio/build/launcher/firmware.bin)
+          echo "launcher firmware: $LSIZE"
+          test "$LSIZE" -le 2883584   # ランチャーの区画は 0x20000 から 0x2C0000（2.75MB）
+          cd launcher
+          PYTHON="$HOME/.platformio/penv/bin/python" bash tools/make-factory-image.sh -b .pio/build/launcher \
+            -a ota_0=../release/companion-launcher.bin -o ../release/launcher-factory.bin
+          cd ..
+          ls -l release
+
+      - name: Size report
+        run: |
+          ls -l .pio/build/m5-stopwatch/*.bin
+          pio run -e m5-stopwatch -t size || true
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: companion-firmware-${{ github.sha }}
+          path: |
+            release/
+            .pio/build/m5-stopwatch/firmware.bin
+          if-no-files-found: error
+
+      - name: Publish Release assets (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/companion-launcher.bin
+            release/manifest.json
+            release/launcher-factory.bin

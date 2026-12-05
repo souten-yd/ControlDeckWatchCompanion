@@ -90,7 +90,7 @@ Reply result(const Settings &s);
 int history(const Settings &s, Message *out, int maxCount);
 // 診断（JSON）と画面の写し（PNG）を送る。どちらも状態の更新と同じ起床・同じ接続のついでに呼ぶ
 bool postDiag(const Settings &s, const String &json);
-bool postScreenshot(const Settings &s, const uint8_t *png, size_t bytes);
+int postScreenshot(const Settings &s, const uint8_t *png, size_t bytes);
 // ファームウェアを落として ota の空き面へ書く。sha256 が合ったときだけ切り替える（合わなければ破棄して false）。
 // progress(0..1) を呼ぶ。切り替えたら true（呼び出し側が再起動する）。
 bool downloadFirmware(const Settings &s, const FwOffer &offer, void (*progress)(float), String &error);

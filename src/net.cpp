@@ -375,8 +375,8 @@ bool postDiag(const Settings &s, const String &json) {
   return code == 202;
 }
 
-bool postScreenshot(const Settings &s, const uint8_t *png, size_t bytes) {
-  return postBytes(s, "/screenshot", "image/png", png, bytes, 15000, nullptr) == 201;
+int postScreenshot(const Settings &s, const uint8_t *png, size_t bytes) {
+  return postBytes(s, "/screenshot", "image/png", png, bytes, 20000, nullptr);   // 201 が成功。負の値は通信の失敗
 }
 
 bool downloadFirmware(const Settings &s, const FwOffer &offer, void (*progress)(float), String &error) {

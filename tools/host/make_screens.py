@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 prev, pack, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
 out.mkdir(parents=True, exist_ok=True)
 FONT = next(p for p in ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"] if Path(p).exists())
-F24, F16 = ImageFont.truetype(FONT, 24), ImageFont.truetype(FONT, 16)
+F24, F20, F16 = (ImageFont.truetype(FONT, n) for n in (24, 20, 16))
 ACC, WARN, ERR, OK, DIM, THINK = (0, 255, 255), (255, 165, 0), (255, 0, 0), (0, 255, 0), (123, 125, 123), (180, 180, 255)
 
 # (ファイル名, 状態, ms, 口, まばたき, 輪, タイトル, 色, 補足)
@@ -30,8 +30,27 @@ SC = [
     ("12-エラー", "error", 1500, 0, 0, "full-err", "うまくいきませんでした", ERR, "Wi-Fi につながりません"),
     ("13-眠る", "sleep", 1500, 0, 0, "dim", "ボタンを押して話す", ACC, "接続中"),
     ("14-結果があります", "notify", 1500, 0, 0, "full-warn", "結果あり・タップで読む", WARN, "接続中"),
+    ("16-長い文_エラー", "error", 1500, 0, 0, "full-err", "うまくいきませんでした（時間切れです）", ERR, "Wi-Fi につながりません・もう一度お試しください"),
+    ("17-長い文_結果", "notify", 1500, 0, 0, "full-warn", "結果あり・タップで読む", WARN, "つながりません  仕事 12"),
     ("15-喜ぶ", "happy", 800, 0, 0, "full-ok", "答えが来ました", (255, 255, 255), "読み上げの用意中"),
 ]
+
+
+def chord(y, h):
+    """丸い画面の中で、高さ h の文字の帯（中心 y）が収まる幅（src/main.cpp の capChord と同じ式）"""
+    dy, r = abs(y - 233) + h / 2.0, 233 - 8
+    return 0 if dy >= r else int(2.0 * math.sqrt(r * r - dy * dy)) - 6
+
+
+def fit(d, text, font, maxw):
+    if d.textlength(text, font=font) <= maxw:
+        return text
+    while len(text) > 1 and d.textlength(text + "…", font=font) > maxw:
+        text = text[:-1]
+    return text + "…"
+
+
+TITLE_Y, SUB_Y = 408, 434
 
 
 def arc(d, a0, a1, col):
@@ -73,9 +92,16 @@ def compose(row):
     if st == "sleep":
         d.text((352, 118), "z", fill=DIM, font=F24, anchor="mm")
         d.text((376, 92), "z", fill=DIM, font=F16, anchor="mm")
-    d.text((233, 418), title, fill=color, font=F24, anchor="mm")
+    tf, th = F24, 24
+    for f, h in ((F24, 24), (F20, 20)):   # 入らなければ 24→20→16 と小さく（実機の drawCaption と同じ）
+        tf, th = f, h
+        if d.textlength(title, font=f) <= chord(TITLE_Y, h):
+            break
+    else:
+        tf, th = F16, 16
+    d.text((233, TITLE_Y), fit(d, title, tf, chord(TITLE_Y, th)), fill=color, font=tf, anchor="mm")
     if sub:
-        d.text((233, 441), sub, fill=DIM, font=F16, anchor="mm")
+        d.text((233, SUB_Y), fit(d, sub, F16, chord(SUB_Y, 16)), fill=DIM, font=F16, anchor="mm")
     mask = Image.new("L", im.size, 0)
     ImageDraw.Draw(mask).ellipse((0, 0, 465, 465), fill=255)
     bg = Image.new("RGB", im.size, (40, 40, 40))

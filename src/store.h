@@ -14,6 +14,9 @@ struct Settings {
   uint8_t bright = 4;      // 画面の明るさ 1〜5（30/60/100/140/200）
   uint16_t dimSec = 12;    // 操作が無くて暗くなるまでの秒
   uint16_t sleepSec = 45;  // 操作が無くて画面を消すまでの秒
+  // 相棒（0.5.0）。rain: 0 なし・1 レイン。talkView: 0 文字・1 相棒（会話の画面）。既定は相棒＝レイン
+  uint8_t rain = 1;
+  uint8_t talkView = 1;
   bool ready() const { return ssid.length() && url.length() && key.length(); }
 };
 
@@ -22,6 +25,8 @@ inline Preferences &prefs() {
   static Preferences p;
   return p;
 }
+// Wi-Fi・ControlDeck の住所・鍵・名前・時差は、ランチャーと共有する NVS `cdwifi`（ssid / pass）・`cdctl`（url / key / name / tz）を先に読み、
+// 無い項目は 0.4.x の `cdcomp` から読む。書くときは両方（ランチャーが無い単体のビルドでも、ランチャー入りでも同じ設定が見える）。
 inline void load(Settings &s) {
   auto &p = prefs();
   p.begin("cdcomp", true);
@@ -35,7 +40,27 @@ inline void load(Settings &s) {
   s.bright = constrain(p.getUChar("bri", 4), 1, 5);
   s.dimSec = constrain(p.getUShort("dim", 12), 3, 600);
   s.sleepSec = constrain(p.getUShort("slp", 45), s.dimSec + 5, 900);
+  s.rain = p.getUChar("rain", 1) ? 1 : 0;
+  s.talkView = p.getUChar("tview", 1) ? 1 : 0;
   p.end();
+  if (p.begin("cdwifi", true)) {   // 共通の側に値があれば、そちらを使う
+    String v = p.getString("ssid", "");
+    if (v.length()) {
+      s.ssid = v;
+      s.wifiPass = p.getString("pass", "");
+    }
+    p.end();
+  }
+  if (p.begin("cdctl", true)) {
+    String v = p.getString("url", "");
+    if (v.length()) s.url = v;
+    v = p.getString("key", "");
+    if (v.length()) s.key = v;
+    v = p.getString("name", "");
+    if (v.length()) s.name = v;
+    if (p.isKey("tz")) s.tzMin = p.getShort("tz", s.tzMin);
+    p.end();
+  }
 }
 inline void save(const Settings &s) {
   auto &p = prefs();
@@ -50,7 +75,21 @@ inline void save(const Settings &s) {
   p.putUChar("bri", s.bright);
   p.putUShort("dim", s.dimSec);
   p.putUShort("slp", s.sleepSec);
+  p.putUChar("rain", s.rain);
+  p.putUChar("tview", s.talkView);
   p.end();
+  if (p.begin("cdwifi", false)) {
+    p.putString("ssid", s.ssid);
+    p.putString("pass", s.wifiPass);
+    p.end();
+  }
+  if (p.begin("cdctl", false)) {
+    p.putString("url", s.url);
+    p.putString("key", s.key);
+    p.putString("name", s.name);
+    p.putShort("tz", s.tzMin);
+    p.end();
+  }
 }
 inline void clearKey(Settings &s) {
   s.key = "";

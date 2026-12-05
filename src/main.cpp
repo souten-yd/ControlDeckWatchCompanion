@@ -64,16 +64,21 @@ bool readyNotified = false;
 int32_t psramBad = -1;     // PSRAM の自己試験の結果（psramSelfTest。合わない語の数・-1 は未実施）
 
 // ---- 設定アプリ（A+B を 1 秒押し続ける。0.4.1）
-enum class MenuView { List, Info, Confirm, Models };
+enum class MenuView { List, Info, Confirm, Models, Voices };
 MenuView menuView = MenuView::List;
 int menuPage = 0, confirmAction = 0;   // confirmAction: 0 ペアリングをやり直す・1 再起動
 String infoRows[7];
-constexpr int MENU_ROWS = 6, MENU_ITEMS = 11;
+constexpr int MENU_ROWS = 6, MENU_ITEMS = 13;
 // 使う LLM（0.4.3）。一覧は設定アプリで開いたときだけ取る
 constexpr int MAX_LLM = 18;
 net::LlmChoice llms[MAX_LLM];
 int llmCount = 0, llmPage = 0;
 String llmCurrent;
+// 読み上げの声（0.4.4）。一覧は設定アプリで開いたときだけ取る。選ぶと試しの文を鳴らし「これにする／戻る」で確定
+constexpr int MAX_VOICE = 14;
+net::VoiceChoice voices[MAX_VOICE];
+int voiceCount = 0, voicePage = 0, voicePick = -1;
+String voiceCurrent;
 const uint8_t BRIGHT_LV[5] = {30, 60, 100, 140, 200};
 const uint8_t VOLUME_LV[5] = {40, 90, 140, 200, 255};
 const uint16_t DIM_LV[5] = {5, 12, 30, 60, 120};   // 暗くなるまでの秒。画面を消すのは +33 秒（既定 12→45 の比）
@@ -443,6 +448,15 @@ void drawApprove() {
   present();
 }
 
+// 読み上げの速さの段（0〜4）。サーバーが 0（既定）を返すときは全体の既定＝3 番目
+int voiceSpeedLevel() {
+  if (st.voiceSpeed <= 0) return 2;
+  int cur = 0;
+  for (int k = 0; k < 5; k++)
+    if (fabsf(st.voiceSpeed - net::VOICE_SPEEDS[k]) < fabsf(st.voiceSpeed - net::VOICE_SPEEDS[cur])) cur = k;
+  return cur;
+}
+
 const char *menuLabel(int i, char *buf, size_t n) {
   int vol = 0;
   for (int k = 0; k < 5; k++)
@@ -460,7 +474,9 @@ const char *menuLabel(int i, char *buf, size_t n) {
     case 6: return "ペアリングをやり直す";
     case 7: return "診断を今すぐ送る";
     case 8: return "画面の写しを送る";
-    case 10: snprintf(buf, n, "使う LLM  %s", st.modelShort.length() ? st.modelShort.c_str() : "自動"); return buf;
+    case 9: snprintf(buf, n, "使う LLM  %s", st.modelShort.length() ? st.modelShort.c_str() : "自動"); return buf;
+    case 10: snprintf(buf, n, "読み上げの声  %s", st.voiceId.length() ? st.voiceName.c_str() : "既定"); return buf;
+    case 11: snprintf(buf, n, "速さ  %d/5", voiceSpeedLevel() + 1); return buf;
     default: return "再起動";
   }
 }
@@ -476,14 +492,37 @@ void drawMenu() {
     cv.setFont(&fonts::lgfxJapanGothicP_28);
     cv.setTextColor(C_FG);
     cv.setTextDatum(top_left);
-    layout(confirmAction == 0 ? "鍵を消してペアリングをやり直します。よいですか。" : "再起動します。よいですか。");
+    if (confirmAction == 2) {
+      String t = voicePick >= 0 ? voices[voicePick].name : String();
+      layout((String("この声にしますか。") + t).c_str());
+    } else {
+      layout(confirmAction == 0 ? "鍵を消してペアリングをやり直します。よいですか。" : "再起動します。よいですか。");
+    }
     for (int r = 0; r < 5 && r < (int)lines.size(); r++) cv.drawString(lines[r], CX - rowWidth(r) / 2, ROW_Y0 + r * ROW_H);
     cv.fillRoundRect(60, 296, 166, 76, 16, 0x8000);
     cv.fillRoundRect(240, 296, 166, 76, 16, 0x0400);
     cv.setTextDatum(middle_center);
     cv.setTextColor(C_FG);
-    cv.drawString("いいえ", 143, 334);
-    cv.drawString("はい", 323, 334);
+    cv.drawString(confirmAction == 2 ? "戻る" : "いいえ", 143, 334);
+    cv.drawString(confirmAction == 2 ? "これにする" : "はい", 323, 334);
+  } else if (menuView == MenuView::Voices) {
+    cv.drawString("読み上げの声（この時計だけ）", CX, 40);
+    cv.setFont(&fonts::lgfxJapanGothicP_28);
+    cv.setTextDatum(top_left);
+    for (int r = 0; r < MENU_ROWS; r++) {
+      int idx = voicePage * MENU_ROWS + r;
+      if (idx >= voiceCount) break;
+      bool cur = voices[idx].id == voiceCurrent;
+      cv.setTextColor(cur ? C_ACCENT : C_FG);
+      cv.drawString(String(cur ? "● " : "  ") + voices[idx].name, CX - rowWidth(r) / 2, ROW_Y0 + r * ROW_H);
+    }
+    cv.setTextDatum(top_center);
+    cv.setFont(&fonts::lgfxJapanGothicP_20);
+    cv.setTextColor(C_DIM);
+    int pages = max(1, (voiceCount + MENU_ROWS - 1) / MENU_ROWS);
+    char foot[48];
+    snprintf(foot, sizeof(foot), "選ぶと試しに鳴らします  %s%d/%d", pages > 1 ? "▼ " : "", voicePage + 1, pages);
+    cv.drawString(foot, CX, 392);
   } else if (menuView == MenuView::Models) {
     cv.drawString("使う LLM（この時計だけ）", CX, 40);
     cv.setFont(&fonts::lgfxJapanGothicP_28);
@@ -1296,6 +1335,70 @@ void pickModel(int idx) {
   toast("切り替えました", llms[idx].name.c_str(), C_OK);
 }
 
+void openVoices() {
+  drawBanner("声の一覧を取っています", "", C_ACCENT);
+  if (!ensureNet(12000)) {
+    toast("Wi-Fi につながりません", "", C_ERR);
+    return;
+  }
+  String err;
+  voiceCount = max(0, net::voiceChoices(cfg, voices, MAX_VOICE, voiceCurrent, err));
+  lastNetUse = millis();
+  if (!voiceCount) {
+    toast("声の一覧を取れません", err.c_str(), C_ERR);
+    return;
+  }
+  voicePage = 0;
+  menuView = MenuView::Voices;
+}
+
+// 声を選んだ: 試しの文を鳴らし、「これにする／戻る」の確認へ
+void tryVoice(int idx) {
+  voicePick = idx;
+  drawBanner("試しに鳴らします", voices[idx].name.c_str(), C_ACCENT);
+  if (!ensureNet(12000)) {
+    toast("Wi-Fi につながりません", "", C_ERR);
+    return;
+  }
+  net::VoiceChoice v = voices[idx];
+  speakWith([&v](int, size_t &n, uint32_t &rate, int &, String &err) { return net::voiceSample(cfg, v.id, n, rate, err); }, 1, net::SPEECH_RATE_DEFAULT);
+  lastNetUse = millis();
+  confirmAction = 2;
+  menuView = MenuView::Confirm;
+}
+
+void commitVoice() {
+  if (voicePick < 0) return;
+  drawBanner("切り替えています", voices[voicePick].name.c_str(), C_ACCENT);
+  String err;
+  if (!ensureNet(12000) || !net::voiceSelect(cfg, &voices[voicePick].id, -1, err)) {
+    toast("切り替えられません", err.c_str(), C_ERR);
+    menuView = MenuView::Voices;
+    return;
+  }
+  lastNetUse = millis();
+  voiceCurrent = voices[voicePick].id;
+  st.voiceId = voiceCurrent;
+  st.voiceName = voiceCurrent.length() ? voices[voicePick].name : String();
+  menuView = MenuView::List;
+  toast("切り替えました", voices[voicePick].name.c_str(), C_OK);
+}
+
+// 速さを 1 段進める（5 段で一巡）。サーバーへ保存する
+void cycleSpeed() {
+  int next = (voiceSpeedLevel() + 1) % 5;
+  String err;
+  if (!ensureNet(12000) || !net::voiceSelect(cfg, nullptr, net::VOICE_SPEEDS[next], err)) {
+    toast("切り替えられません", err.c_str(), C_ERR);
+    return;
+  }
+  lastNetUse = millis();
+  st.voiceSpeed = net::VOICE_SPEEDS[next];
+  char buf[24];
+  snprintf(buf, sizeof(buf), "速さ %d/5", next + 1);
+  toast("切り替えました", buf, C_OK);
+}
+
 void menuPick(int item) {
   switch (item) {
     case 0: buildInfo(); break;
@@ -1305,8 +1408,10 @@ void menuPick(int item) {
     case 6: confirmAction = 0; menuView = MenuView::Confirm; break;
     case 7: menuSendDiag(); break;
     case 8: menuSendShot(); break;
-    case 9: confirmAction = 1; menuView = MenuView::Confirm; break;
-    case 10: openModels(); break;
+    case 9: openModels(); break;
+    case 10: openVoices(); break;
+    case 11: cycleSpeed(); break;
+    case 12: confirmAction = 1; menuView = MenuView::Confirm; break;
   }
 }
 
@@ -1315,9 +1420,10 @@ bool menuInput(const m5::touch_detail_t &t) {
   bool flick = t.wasFlicked() || t.wasDragged();
   bool vertical = flick && abs(t.distanceY()) >= abs(t.distanceX()) && abs(t.distanceY()) > 40;
   if (menuView == MenuView::Confirm) {
-    if (M5.BtnB.wasClicked()) menuView = MenuView::List;
+    if (M5.BtnB.wasClicked()) menuView = confirmAction == 2 ? MenuView::Voices : MenuView::List;
     else if (t.wasClicked() && t.y >= 290 && t.y <= 380) {
-      if (t.x < CX) menuView = MenuView::List;
+      if (t.x < CX) menuView = confirmAction == 2 ? MenuView::Voices : MenuView::List;
+      else if (confirmAction == 2) commitVoice();
       else if (confirmAction == 0) {
         store::clearKey(cfg);     // 鍵を消し、既存の設定ページで番号を入れ直す
         enterSetup();
@@ -1326,6 +1432,18 @@ bool menuInput(const m5::touch_detail_t &t) {
         delay(600);
         ESP.restart();
       }
+    } else return false;
+    return true;
+  }
+  if (menuView == MenuView::Voices) {
+    if (M5.BtnB.wasClicked() || (t.wasClicked() && t.y >= 372) || (vertical && t.distanceY() > 0 && voicePage == 0)) menuView = MenuView::List;
+    else if (t.wasClicked()) {
+      int r = (t.y - ROW_Y0) / ROW_H, idx = voicePage * MENU_ROWS + r;
+      if (t.y >= ROW_Y0 && r < MENU_ROWS && idx < voiceCount) tryVoice(idx);
+      else return false;
+    } else if (vertical) {
+      if (t.distanceY() < 0 && (voicePage + 1) * MENU_ROWS < voiceCount) voicePage++;
+      else if (t.distanceY() > 0 && voicePage > 0) voicePage--;
     } else return false;
     return true;
   }

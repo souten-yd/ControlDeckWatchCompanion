@@ -14,6 +14,9 @@ struct Settings {
   uint8_t bright = 4;      // 画面の明るさ 1〜5（30/60/100/140/200）
   uint16_t dimSec = 12;    // 操作が無くて暗くなるまでの秒
   uint16_t sleepSec = 45;  // 操作が無くて画面を消すまでの秒
+  // 相棒（0.5.0）。rain: 0 なし・1 レイン。talkView: 0 文字・1 相棒（会話の画面）。既定は相棒＝レイン
+  uint8_t rain = 1;
+  uint8_t talkView = 1;
   bool ready() const { return ssid.length() && url.length() && key.length(); }
 };
 
@@ -35,6 +38,8 @@ inline void load(Settings &s) {
   s.bright = constrain(p.getUChar("bri", 4), 1, 5);
   s.dimSec = constrain(p.getUShort("dim", 12), 3, 600);
   s.sleepSec = constrain(p.getUShort("slp", 45), s.dimSec + 5, 900);
+  s.rain = p.getUChar("rain", 1) ? 1 : 0;
+  s.talkView = p.getUChar("tview", 1) ? 1 : 0;
   p.end();
 }
 inline void save(const Settings &s) {
@@ -50,6 +55,8 @@ inline void save(const Settings &s) {
   p.putUChar("bri", s.bright);
   p.putUShort("dim", s.dimSec);
   p.putUShort("slp", s.sleepSec);
+  p.putUChar("rain", s.rain);
+  p.putUChar("tview", s.talkView);
   p.end();
 }
 inline void clearKey(Settings &s) {

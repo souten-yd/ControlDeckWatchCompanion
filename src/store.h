@@ -14,8 +14,8 @@ struct Settings {
   uint8_t bright = 4;      // 画面の明るさ 1〜5（30/60/100/140/200）
   uint16_t dimSec = 12;    // 操作が無くて暗くなるまでの秒
   uint16_t sleepSec = 45;  // 操作が無くて画面を消すまでの秒
-  // 相棒（0.5.0）。rain: 0 なし・1 レイン。talkView: 0 文字・1 相棒（会話の画面）。既定は相棒＝レイン
-  uint8_t rain = 1;
+  // 相棒（0.5.0）。rain: 0 なし・1 レイン・2 kizuna（0.5.3 から。既定は kizuna）。talkView: 0 文字・1 相棒（会話の画面）
+  uint8_t rain = 2;
   uint8_t talkView = 1;
   bool ready() const { return ssid.length() && url.length() && key.length(); }
 };
@@ -40,7 +40,8 @@ inline void load(Settings &s) {
   s.bright = constrain(p.getUChar("bri", 4), 1, 5);
   s.dimSec = constrain(p.getUShort("dim", 12), 3, 600);
   s.sleepSec = constrain(p.getUShort("slp", 45), s.dimSec + 5, 900);
-  s.rain = p.getUChar("rain", 1) ? 1 : 0;
+  // 0.5.3: キー "buddy"（0 なし・1 レイン・2 kizuna）。無い（0.5.2 まで）ときは、「なし」にしていた人はそのまま、それ以外は新しい既定の kizuna
+  s.rain = p.isKey("buddy") ? constrain(p.getUChar("buddy", 2), 0, 2) : (p.getUChar("rain", 1) ? 2 : 0);
   s.talkView = p.getUChar("tview", 1) ? 1 : 0;
   p.end();
   if (p.begin("cdwifi", true)) {   // 共通の側に値があれば、そちらを使う
@@ -75,7 +76,8 @@ inline void save(const Settings &s) {
   p.putUChar("bri", s.bright);
   p.putUShort("dim", s.dimSec);
   p.putUShort("slp", s.sleepSec);
-  p.putUChar("rain", s.rain);
+  p.putUChar("rain", s.rain ? 1 : 0);   // 0.5.2 以前へ戻したとき用
+  p.putUChar("buddy", s.rain);
   p.putUChar("tview", s.talkView);
   p.end();
   if (p.begin("cdwifi", false)) {

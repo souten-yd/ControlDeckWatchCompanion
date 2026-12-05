@@ -2,40 +2,57 @@
 
 extern const uint8_t rain_pack_start[] asm("_binary_assets_companions_rain_rain_pack_start");
 extern const uint8_t rain_pack_end[] asm("_binary_assets_companions_rain_rain_pack_end");
+extern const uint8_t kizuna_pack_start[] asm("_binary_assets_companions_kizuna_kizuna_pack_start");
+extern const uint8_t kizuna_pack_end[] asm("_binary_assets_companions_kizuna_kizuna_pack_end");
 
 namespace rain {
 namespace {
-raincore::Pack pk;
-raincore::Anim an;
-bool ok = false;
-M5Canvas base(&M5.Display), work(&M5.Display);   // 頭だけ（抜き色の地）。base は頭 1 枚、work は base に目・眉・口を重ねたもの
-char baseHead[17] = "";
-St curState = St::Idle;
-uint32_t stateAt = 0;
+// 相棒 1 人ぶんの束・動き・頭用のスプライト。レイン（0）と kizuna（1）の 2 人ぶんを持ち、select で描く方を決める
+struct Buddy {
+  raincore::Pack pk;
+  raincore::Anim an;
+  bool ok = false;
+  M5Canvas base{&M5.Display}, work{&M5.Display};   // 頭だけ（抜き色の地）。base は頭 1 枚、work は base に目・眉・口を重ねたもの
+  char baseHead[17] = "";
+  St curState = St::Idle;
+  uint32_t stateAt = 0;
+};
+Buddy B[2];
+int cur = 1;   // 描く相棒（0 レイン・1 kizuna）
 constexpr int TOP = 40;   // O の上端の画面 y
 
 raincore::Surf surfOf(M5Canvas &c) { return {(uint16_t *)c.getBuffer(), (int)c.width(), (int)c.height()}; }
+
+bool load(Buddy &b, const uint8_t *s, const uint8_t *e) {
+  if (b.ok) return true;
+  if (!raincore::parse(b.pk, s, (size_t)(e - s))) return false;
+  for (auto *c : {&b.base, &b.work}) {
+    c->setColorDepth(16);
+    c->setPsram(true);
+    if (!c->createSprite(b.pk.headW, b.pk.headH)) return false;
+  }
+  if (!b.pk.kz) b.work.setPivot(b.pk.neckX - b.pk.headX, b.pk.neckY - b.pk.headY);
+  b.ok = true;
+  return true;
+}
 }  // namespace
 
-int originX() { return (466 - pk.ow) / 2; }
+int originX() { return (466 - B[cur].pk.ow) / 2; }
 int originY() { return TOP; }
 
 bool begin() {
-  if (ok) return true;
-  if (!raincore::parse(pk, rain_pack_start, (size_t)(rain_pack_end - rain_pack_start))) return false;
-  for (auto *c : {&base, &work}) {
-    c->setColorDepth(16);
-    c->setPsram(true);
-    if (!c->createSprite(pk.headW, pk.headH)) return false;
-  }
-  work.setPivot(pk.neckX - pk.headX, pk.neckY - pk.headY);
-  ok = true;
-  return true;
+  bool r = load(B[0], rain_pack_start, rain_pack_end);
+  bool k = load(B[1], kizuna_pack_start, kizuna_pack_end);
+  return r || k;
 }
 
-bool ready() { return ok; }
+void select(int which) {   // 1 レイン・2 kizuna（設定の値）。それ以外は無し（ready が false）
+  cur = which == 1 ? 0 : 1;
+}
 
-bool eyesClosed(uint32_t now) { return an.blinking(now); }
+bool ready() { return B[cur].ok; }
+
+bool eyesClosed(uint32_t now) { return B[cur].an.blinking(now); }
 
 float openness(const int16_t *pcm, size_t n, uint32_t rate, uint32_t posMs) {
   size_t pos = (size_t)((uint64_t)posMs * rate / 1000);
@@ -43,34 +60,39 @@ float openness(const int16_t *pcm, size_t n, uint32_t rate, uint32_t posMs) {
 }
 
 void drawBig(M5Canvas &dst, St s, uint32_t now, float open) {
-  if (!ok) return;
-  if (s != curState) {
-    curState = s;
-    stateAt = now;
+  Buddy &b = B[cur];
+  if (!b.ok) return;
+  if (s != b.curState) {
+    b.curState = s;
+    b.stateAt = now;
   }
-  raincore::Pose p = raincore::pose(s, now - stateAt, now, open, an);
+  raincore::Pose p = b.pk.kz ? raincore::pose_kz(s, now - b.stateAt, now, open, b.an) : raincore::pose(s, now - b.stateAt, now, open, b.an);
   raincore::Surf d = surfOf(dst);
   const int bx = originX(), by = originY();
   int bob = (int)lroundf(p.bob);
   if (p.frame) {
-    const raincore::Part *f = raincore::find(pk, p.frame);
+    const raincore::Part *f = raincore::find(b.pk, p.frame);
     if (f) raincore::blit(d, *f, bx + f->x, by + f->y + bob);
     return;
   }
-  if (const raincore::Part *b = raincore::find(pk, "body")) raincore::blit(d, *b, bx + b->x, by + b->y);
-  if (strcmp(baseHead, p.head) != 0) {   // 頭の種類が変わったときだけ作り直す
-    const raincore::Part *h = raincore::find(pk, p.head);
+  if (const raincore::Part *bd = raincore::find(b.pk, "body")) raincore::blit(d, *bd, bx + bd->x, by + bd->y + (b.pk.kz ? bob : 0));
+  if (strcmp(b.baseHead, p.head) != 0) {   // 頭の種類が変わったときだけ作り直す
+    const raincore::Part *h = raincore::find(b.pk, p.head);
     if (!h) return;
-    base.fillSprite(raincore::KEY);
-    raincore::blit(surfOf(base), *h, h->x - pk.headX, h->y - pk.headY, true);
-    strncpy(baseHead, p.head, 16);
+    b.base.fillSprite(raincore::KEY);
+    raincore::blit(surfOf(b.base), *h, h->x - b.pk.headX, h->y - b.pk.headY, true);
+    strncpy(b.baseHead, p.head, 16);
   }
-  memcpy(work.getBuffer(), base.getBuffer(), (size_t)pk.headW * pk.headH * 2);
-  raincore::Surf w = surfOf(work);
+  memcpy(b.work.getBuffer(), b.base.getBuffer(), (size_t)b.pk.headW * b.pk.headH * 2);
+  raincore::Surf w = surfOf(b.work);
   for (int i = 0; i < p.nl; i++)
-    if (const raincore::Part *q = raincore::find(pk, p.layer[i])) raincore::blit(w, *q, q->x - pk.headX, q->y - pk.headY, true);
-  if (fabsf(p.angle) < 0.3f) work.pushSprite(&dst, bx + pk.headX, by + pk.headY + bob, raincore::KEY);
-  else work.pushRotateZoom(&dst, bx + pk.neckX, by + pk.neckY + bob, p.angle, 1.0f, 1.0f, raincore::KEY);
+    if (const raincore::Part *q = raincore::find(b.pk, p.layer[i])) raincore::blit(w, *q, q->x - b.pk.headX, q->y - b.pk.headY, true);
+  if (b.pk.kz) {   // 首の線を軸にずらして傾ける（体と同じ上下のゆれ）
+    raincore::shear_blit(d, w, bx + b.pk.headX, by + b.pk.headY + bob, p.lean);
+    return;
+  }
+  if (fabsf(p.angle) < 0.3f) b.work.pushSprite(&dst, bx + b.pk.headX, by + b.pk.headY + bob, raincore::KEY);
+  else b.work.pushRotateZoom(&dst, bx + b.pk.neckX, by + b.pk.neckY + bob, p.angle, 1.0f, 1.0f, raincore::KEY);
 }
 
 }  // namespace rain

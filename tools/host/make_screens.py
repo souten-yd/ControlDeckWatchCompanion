@@ -9,6 +9,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 prev, pack, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+KZ = Path(pack).read_bytes()[:4] == b"KZP1"
+GAZE = {"18-待機_左を見る": -1, "19-待機_右を見る": 1}
 out.mkdir(parents=True, exist_ok=True)
 FONT = next(p for p in ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"] if Path(p).exists())
 F24, F20, F16 = (ImageFont.truetype(FONT, n) for n in (24, 20, 16))
@@ -31,6 +33,9 @@ SC = [
     ("13-眠る", "sleep", 1500, 0, 0, "dim", "ボタンを押して話す", ACC, "接続中"),
     ("14-結果があります", "notify", 1500, 0, 0, "full-warn", "結果あり・タップで読む", WARN, "接続中"),
     ("16-長い文_エラー", "error", 1500, 0, 0, "full-err", "うまくいきませんでした（時間切れです）", ERR, "Wi-Fi につながりません・もう一度お試しください"),
+    ("18-待機_左を見る", "idle", 1000, 0, 0, "dim", "ボタンを押して話す", ACC, "接続中"),   # kizuna だけ（目の動き）
+    ("19-待機_右を見る", "idle", 1000, 0, 0, "dim", "ボタンを押して話す", ACC, "接続中"),
+    ("20-話し中_中", "speak", 1600, 0.5, 0, "speak", "さっきの件ですが、", (255, 255, 255), ""),   # kizuna は口が 4 段
     ("17-長い文_結果", "notify", 1500, 0, 0, "full-warn", "結果あり・タップで読む", WARN, "つながりません  仕事 12"),
     ("15-喜ぶ", "happy", 800, 0, 0, "full-ok", "答えが来ました", (255, 255, 255), "読み上げの用意中"),
 ]
@@ -60,7 +65,7 @@ def arc(d, a0, a1, col):
 def compose(row):
     name, st, ms, op, bl, ring, title, color, sub = row
     ppm = out / f"_{name}.ppm"
-    subprocess.run([prev, pack, st, str(ms), str(op), str(bl), str(ppm)], check=True)
+    subprocess.run([prev, pack, st, str(ms), str(op), str(bl), str(ppm), str(GAZE.get(name, 0))], check=True)
     im = Image.open(ppm).convert("RGB")
     ppm.unlink()
     d = ImageDraw.Draw(im)
@@ -110,7 +115,7 @@ def compose(row):
     return bg
 
 
-tiles = [compose(r) for r in SC]
+tiles = [compose(r) for r in SC if KZ or r[0] not in ("18-待機_左を見る", "19-待機_右を見る", "20-話し中_中")]
 cols = 5
 rows = math.ceil(len(tiles) / cols)
 sheet = Image.new("RGB", (cols * 466, rows * 466), (40, 40, 40))

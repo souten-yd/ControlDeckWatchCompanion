@@ -12,16 +12,15 @@
 - RLE の 1 トークン: 上位 2 ビットが種類、下位 6 ビットが長さ（0 なら次の 1 バイトが長さ 1..255 の追加で 64+）
     00 透明が長さ個 / 01 不透明が長さ個（RGB565 LE × 長さ）/ 10 半透明が長さ個（RGB565 LE + アルファ × 長さ）
 """
-import struct
 import sys
 from pathlib import Path
 
 from PIL import Image
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pack_common import ALPHA_ZERO, KEY, opaque_bbox, write_pack  # noqa: F401  （束の書き出し・RLE は共通）
+
 SCALE = 0.93
-ALPHA_ZERO = 8        # これ未満は透明
-ALPHA_FULL = 247      # これ以上は不透明
-KEY = 0xF81F          # 頭を回すときの抜き色。絵の色がこれと同じなら 1 つずらす
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "assets/companions/rain/bust"
 OUT = ROOT / "assets/companions/rain/rain.pack"
@@ -77,54 +76,6 @@ def load_scaled(path):
     return im.convert("RGBa").resize((n, n), Image.LANCZOS).convert("RGBA")
 
 
-def opaque_bbox(im):
-    return im.getchannel("A").point(lambda v: 255 if v >= ALPHA_ZERO else 0).getbbox()
-
-
-def rgb565(r, g, b):
-    v = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-    return v - 1 if v == KEY else v
-
-
-def rle(im):
-    w, h = im.size
-    raw = im.tobytes()
-    px = [tuple(raw[i:i + 4]) for i in range(0, len(raw), 4)]
-    toks = bytearray()
-
-    def head(kind, n):
-        if n < 64:
-            return bytes([(kind << 6) | n])
-        return bytes([kind << 6, n - 64])
-
-    kinds = []
-    for r, g, b, a in px:
-        if a < ALPHA_ZERO:
-            kinds.append((0, 0))
-        elif a >= ALPHA_FULL:
-            kinds.append((1, rgb565(r, g, b)))
-        else:
-            kinds.append((2, (rgb565(r, g, b), a)))
-    i, n = 0, len(kinds)
-    while i < n:
-        k = kinds[i][0]
-        j = i
-        cap = 64 + 255 - 1
-        while j < n and kinds[j][0] == k and j - i < cap:
-            j += 1
-        run = j - i
-        toks += head(k, run) if k else head(0, run)
-        if k == 1:
-            for t in range(i, j):
-                toks += struct.pack("<H", kinds[t][1])
-        elif k == 2:
-            for t in range(i, j):
-                c, a = kinds[t][1]
-                toks += struct.pack("<HB", c, a)
-        i = j
-    return bytes(toks)
-
-
 def main():
     items = []  # (name, scaled image)
     for p in sorted((SRC / "parts").glob("*.png")):
@@ -136,31 +87,7 @@ def main():
                 items.append((f"{d}{key}-{ename}", load_scaled(im)))
     for name, stem in FRAMES.items():
         items.append((name, load_scaled(SRC / f"{stem}.png")))
-    boxes = [opaque_bbox(im) for _, im in items]
-    ox0 = min(b[0] for b in boxes)
-    oy0 = min(b[1] for b in boxes)
-    ox1 = max(b[2] for b in boxes)
-    oy1 = max(b[3] for b in boxes)
-    ow, oh = ox1 - ox0, oy1 - oy0
-    neck = (round(NECK[0] * SCALE) - ox0, round(NECK[1] * SCALE) - oy0)
-    entries, blobs, off = [], [], 0
-    for (name, im), b in zip(items, boxes):
-        crop = im.crop(b)
-        data = rle(crop)
-        entries.append((name, b[0] - ox0, b[1] - oy0, crop.size[0], crop.size[1], off, len(data)))
-        blobs.append(data)
-        off += len(data)
-    base = 16 + 32 * len(entries)
-    out = bytearray(b"RNP1" + struct.pack("<6H", len(entries), round(SCALE * 1000), ow, oh, neck[0], neck[1]))
-    assert len(out) == 16
-    for name, x, y, w, h, o, ln in entries:
-        out += struct.pack("<16shhHHII", name.encode(), x, y, w, h, base + o, ln)
-    for d in blobs:
-        out += d
-    OUT.write_bytes(bytes(out))
-    print(f"scale={SCALE} O={ow}x{oh} neck={neck} parts={len(entries)} pack={len(out)} bytes")
-    for name, x, y, w, h, o, ln in entries:
-        print(f"  {name:18s} {w:3d}x{h:3d} @({x},{y}) rle={ln}")
+    write_pack(OUT, b"RNP1", SCALE, items, (round(NECK[0] * SCALE), round(NECK[1] * SCALE)))
 
 
 if __name__ == "__main__":

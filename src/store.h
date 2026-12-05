@@ -25,6 +25,8 @@ inline Preferences &prefs() {
   static Preferences p;
   return p;
 }
+// Wi-Fi・ControlDeck の住所・鍵・名前・時差は、ランチャーと共有する NVS `cdwifi`（ssid / pass）・`cdctl`（url / key / name / tz）を先に読み、
+// 無い項目は 0.4.x の `cdcomp` から読む。書くときは両方（ランチャーが無い単体のビルドでも、ランチャー入りでも同じ設定が見える）。
 inline void load(Settings &s) {
   auto &p = prefs();
   p.begin("cdcomp", true);
@@ -41,6 +43,24 @@ inline void load(Settings &s) {
   s.rain = p.getUChar("rain", 1) ? 1 : 0;
   s.talkView = p.getUChar("tview", 1) ? 1 : 0;
   p.end();
+  if (p.begin("cdwifi", true)) {   // 共通の側に値があれば、そちらを使う
+    String v = p.getString("ssid", "");
+    if (v.length()) {
+      s.ssid = v;
+      s.wifiPass = p.getString("pass", "");
+    }
+    p.end();
+  }
+  if (p.begin("cdctl", true)) {
+    String v = p.getString("url", "");
+    if (v.length()) s.url = v;
+    v = p.getString("key", "");
+    if (v.length()) s.key = v;
+    v = p.getString("name", "");
+    if (v.length()) s.name = v;
+    if (p.isKey("tz")) s.tzMin = p.getShort("tz", s.tzMin);
+    p.end();
+  }
 }
 inline void save(const Settings &s) {
   auto &p = prefs();
@@ -58,6 +78,18 @@ inline void save(const Settings &s) {
   p.putUChar("rain", s.rain);
   p.putUChar("tview", s.talkView);
   p.end();
+  if (p.begin("cdwifi", false)) {
+    p.putString("ssid", s.ssid);
+    p.putString("pass", s.wifiPass);
+    p.end();
+  }
+  if (p.begin("cdctl", false)) {
+    p.putString("url", s.url);
+    p.putString("key", s.key);
+    p.putString("name", s.name);
+    p.putShort("tz", s.tzMin);
+    p.end();
+  }
 }
 inline void clearKey(Settings &s) {
   s.key = "";

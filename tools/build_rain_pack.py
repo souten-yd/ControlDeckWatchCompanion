@@ -55,6 +55,22 @@ def turned_piece(src_png, key, d):
     return out
 
 
+# 正面の頭に重ねる部品の横ずれの補正（元の 466 角の px。右が正）。素材の目と口は、顔の輪郭（耳の中心・頬の幅の中心 約 253）に対し
+# 目の中心 239.5・口 241.5 と左に寄っていて、実機でも「目が左にずれる」と見えた。顔の中心へ寄せる（眉はもともと右寄りなので少しだけ）。
+# 左右を向く頭の部品は README の表の座標で置くので、この補正は掛けない。
+FACE_SHIFT = {"eyes-": 14, "mouth-": 14, "brows-": 6}
+
+
+def shifted(path):
+    im = Image.open(path).convert("RGBA")
+    dx = next((v for k, v in FACE_SHIFT.items() if Path(path).stem.startswith(k)), 0)
+    if not dx:
+        return im
+    out = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    out.paste(im, (dx, 0))
+    return out
+
+
 def load_scaled(path):
     im = path if isinstance(path, Image.Image) else Image.open(path).convert("RGBA")
     n = round(466 * SCALE)
@@ -112,7 +128,7 @@ def rle(im):
 def main():
     items = []  # (name, scaled image)
     for p in sorted((SRC / "parts").glob("*.png")):
-        items.append((p.stem, load_scaled(p)))
+        items.append((p.stem, load_scaled(shifted(p))))
     for ename, (eyes, brows, mouth) in TURN_EXPRS.items():
         for d in "LR":
             for key, part in (("e0", eyes), ("e1", eyes), ("b0", brows), ("b1", brows), ("m", mouth)):

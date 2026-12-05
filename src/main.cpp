@@ -13,6 +13,9 @@
 #include "net.h"
 #include "portal.h"
 #include "rain.h"
+#ifdef CDC_LAUNCHER
+#include "launcher_shim.h"   // ランチャー入りのビルド: 1 回きりの起動・戻る（launcher/launcher_shim.h）
+#endif
 #include "store.h"
 
 // OTA の巻き戻し: Arduino の既定は起動直後に「正常」と印を付けてしまうので、自分で印を付ける（下の validateOta）。
@@ -69,7 +72,11 @@ enum class MenuView { List, Info, Confirm, Models, Voices, Look };
 MenuView menuView = MenuView::List;
 int menuPage = 0, confirmAction = 0;   // confirmAction: 0 ペアリングをやり直す・1 再起動
 String infoRows[7];
+#ifdef CDC_LAUNCHER
+constexpr int MENU_ROWS = 6, MENU_ITEMS = 15;   // 末尾に「ランチャーへ戻る」
+#else
 constexpr int MENU_ROWS = 6, MENU_ITEMS = 14;
+#endif
 // 使う LLM（0.4.3）。一覧は設定アプリで開いたときだけ取る
 constexpr int MAX_LLM = 18;
 net::LlmChoice llms[MAX_LLM];
@@ -717,6 +724,9 @@ const char *menuLabel(int i, char *buf, size_t n) {
     case 9: snprintf(buf, n, "使う LLM  %s", st.modelShort.length() ? st.modelShort.c_str() : "自動"); return buf;
     case 10: snprintf(buf, n, "読み上げの声  %s", st.voiceId.length() ? st.voiceName.c_str() : "既定"); return buf;
     case 11: snprintf(buf, n, "速さ  %d/5", voiceSpeedLevel() + 1); return buf;
+#ifdef CDC_LAUNCHER
+    case 13: return "ランチャーへ戻る";
+#endif
     default: return "再起動";
   }
 }
@@ -985,6 +995,9 @@ void detectPendingVerify() {
 
 // 動いて ControlDeck と話せた（または 60 秒落ちずに動いた）ら、この版を正常とする。以後は巻き戻らない
 void validateOta() {
+#ifdef CDC_LAUNCHER
+  return;   // 正常の確認はランチャーの confirm()（loop の 30 秒）
+#endif
   if (!pendingVerify) return;
   esp_ota_mark_app_valid_cancel_rollback();
   pendingVerify = false;
@@ -997,6 +1010,19 @@ void otaProgress(float f) {
   drawBanner("更新しています", "電源を切らないでください", C_WARN, f);
 }
 
+#ifdef CDC_LAUNCHER
+// ランチャー入りのビルドは、自分では書き換えない（3 面の表では別のアプリの面を上書きしうる）。更新はランチャーへ戻って入れる。
+// 状態の更新のついでに分かった更新は覚えるだけ（勝手に戻らない）。設定の「更新を確かめる」で押したときに戻る（menuUpdate）。
+String launcherOffer;
+void maybeUpdate(const net::FwOffer &o) {
+  if (o.available) launcherOffer = o.version;
+}
+[[noreturn]] void backToLauncher(bool update) {
+  M5.Speaker.stop();   // 音を残さない
+  M5.Speaker.end();
+  launcher::back(update);
+}
+#else
 // 新しい版があれば入れる。条件: 充電中か電池 50% 以上（画面の「更新する」を押したときは 20% 以上か充電中）
 void maybeUpdate(const net::FwOffer &o) {
   if (!o.available) return;
@@ -1019,6 +1045,8 @@ void maybeUpdate(const net::FwOffer &o) {
   dg.ota = "failed " + o.version;
   addMsg("error", "更新に失敗しました: " + err);
 }
+
+#endif
 
 // 画面の写し: 画面は必ず `cv`（スプライト）を経由して出すので、今の画面は cv にある。半分に縮めて PNG にする
 bool sendScreenshot() {
@@ -1587,12 +1615,19 @@ void menuUpdate() {
     toast("最新です", net::FIRMWARE, C_OK);
     return;
   }
+#ifdef CDC_LAUNCHER
+  drawBanner("ランチャーで更新できます", s.fw.version.c_str(), C_WARN);   // 入れるのはランチャー（戻ってすぐ目録を取って一覧を出す）
+  delay(1800);
+  backToLauncher(true);
+#endif
   if (!(M5.Power.isCharging() || M5.Power.getBatteryLevel() >= (s.fw.force ? 20 : 50))) {
     toast("電池が足りません", "充電するか 50% 以上で", C_WARN);
     return;
   }
   maybeUpdate(s.fw);   // 成功すれば再起動する。ここへ戻るのは失敗か、見送り
+  #ifndef CDC_LAUNCHER
   toast("更新できませんでした", otaFailedVersion.c_str(), C_ERR);
+#endif
 }
 
 void menuSendDiag() {
@@ -1755,6 +1790,9 @@ void menuPick(int item) {
     case 10: openVoices(); break;
     case 11: cycleSpeed(); break;
     case 12: confirmAction = 1; menuView = MenuView::Confirm; break;
+#ifdef CDC_LAUNCHER
+    case 13: backToLauncher(false); break;
+#endif
   }
 }
 
@@ -1937,6 +1975,9 @@ void psramSelfTest() {
 }
 
 void setup() {
+#ifdef CDC_LAUNCHER
+  launcher::begin("companion", FW_VERSION);   // 最初に: 以後のリセット・クラッシュはランチャーへ戻る
+#endif
   auto c = M5.config();
   c.internal_mic = true;
   c.internal_spk = true;
@@ -2097,6 +2138,13 @@ void loop() {
   // 裏の結果を待つあいだは 30 秒ごとに知らせの有無だけ見る（待ちが無ければ今の 5 分のまま）
   if (bgPending && mode != Mode::Setup && millis() - lastStatusAt > STATUS_WAIT_MS) refreshStatus(true, true);
   if (pendingVerify && millis() > 60000) validateOta();   // 60 秒落ちずに動いた
+#ifdef CDC_LAUNCHER
+  static bool launcherOk = false;
+  if (!launcherOk && millis() > 30000) {   // 30 秒落ちずに動いた
+    launcher::confirm();
+    launcherOk = true;
+  }
+#endif
   powerTick();
   delay(screenOn ? 10 : 30);
 }

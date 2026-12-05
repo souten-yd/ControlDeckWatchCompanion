@@ -906,10 +906,24 @@ float levelOf(const int16_t *p, size_t n) {
   return min(1.0f, peak / 12000.0f);
 }
 
+bool micFailed = false;   // 直前の record でマイクを開けなかった
+
 template <typename Held>
 size_t record(int16_t *buf, Held held) {
+  micFailed = false;
+  // 読み上げの直後にすぐ押すと、スピーカーの終わりが済む前にマイクを開いて失敗する。終わるのを待ち、開けなければ少し置いて 3 回まで試す
+  uint32_t until = millis() + 300;
+  while (M5.Speaker.isPlaying() && millis() < until) delay(2);
   M5.Speaker.end();
-  if (!M5.Mic.begin()) return 0;
+  bool opened = false;
+  for (int i = 0; i < 3 && !opened; i++) {
+    if (i) delay(80);
+    opened = M5.Mic.begin();
+  }
+  if (!opened) {
+    micFailed = true;
+    return 0;
+  }
   size_t idx = 0;
   uint32_t shown = 0, start = millis();
   while (held() && idx + MIC_CHUNK <= MAX_REC_SAMPLES) {
@@ -1035,7 +1049,11 @@ void talkTurn(Held held) {
   size_t samples = record(buf, held);
   if (samples < MIC_RATE / 2) {
     free(buf);
-    addMsg("error", samples == 0 ? "マイクを使えません" : "録音が短すぎます。押したまま話してください");
+    if (!micFailed && samples < MIC_RATE / 4) {   // 押してすぐ離した（0.25 秒未満）は押し間違いとして何も出さない
+      show();
+      return;
+    }
+    addMsg("error", micFailed ? "マイクを使えません（もう一度押してください）" : "録音が短すぎます。押したまま話してください");
     openMsg(msgCount - 1);
     return;
   }

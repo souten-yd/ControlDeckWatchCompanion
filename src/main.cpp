@@ -61,6 +61,7 @@ String nbCenterName;
 String apId, apText, apNotified;   // 承認待ち（id が空なら無い）・知らせ済みの id
 bool bgPending = false;            // 裏の仕事の結果待ち（待つあいだは状態を 30 秒ごとに見る）
 bool readyNotified = false;
+int32_t psramBad = -1;     // PSRAM の自己試験の結果（psramSelfTest。合わない語の数・-1 は未実施）
 
 // ---- 設定アプリ（A+B を 1 秒押し続ける。0.4.1）
 enum class MenuView { List, Info, Confirm };
@@ -718,6 +719,7 @@ String buildDiag() {
   m["heap"] = ESP.getFreeHeap();
   m["heap_min"] = ESP.getMinFreeHeap();
   m["psram"] = ESP.getFreePsram();
+  m["psram_bad"] = psramBad;
   JsonObject sc = d["screen"].to<JsonObject>();
   sc["on"] = screenOn;
   sc["dim"] = dimmed;
@@ -1358,6 +1360,21 @@ void enterSetup() {
 
 }  // namespace
 
+// PSRAM の読み書きの自己試験（arduino-esp32 #12480: 古い土台では 32KB のキャッシュを超えると
+// オクタル PSRAM の読み出しが壊れる報告。Wi-Fi・lwIP の作業領域も PSRAM に置かれる）。起動時に 1 回、
+// 256KB に模様を書いて読み戻し、合わない語の数を診断の mem.psram_bad に出す（0 が正常）。
+void psramSelfTest() {
+  const size_t n = 256 * 1024 / 4;
+  uint32_t *p = (uint32_t *)ps_malloc(n * 4);
+  if (!p) return;
+  for (size_t i = 0; i < n; i++) p[i] = (uint32_t)(i * 2654435761u) ^ 0xA5A55A5Au;
+  int32_t bad = 0;
+  for (size_t i = 0; i < n; i++)
+    if (p[i] != ((uint32_t)(i * 2654435761u) ^ 0xA5A55A5Au)) bad++;
+  free(p);
+  psramBad = bad;
+}
+
 void setup() {
   auto c = M5.config();
   c.internal_mic = true;
@@ -1372,6 +1389,7 @@ void setup() {
   cv.setPsram(true);
   cv.createSprite(M5.Display.width(), M5.Display.height());
   detectPendingVerify();
+  psramSelfTest();
   readCoredump();
   restoreClockFromRtc();
   store::load(cfg);

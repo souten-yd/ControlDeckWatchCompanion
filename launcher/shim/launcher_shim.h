@@ -39,8 +39,15 @@ inline void confirm() {
   p.end();
 }
 
-// アプリの中から戻る（ボタンの長押しなどで呼ぶ）。
-[[noreturn]] inline void back() {
+// アプリの中から戻る（ボタンの長押しなどで呼ぶ）。ランチャーは「自分で戻った」印（stay）を見て、自動起動せず一覧に留まる。
+// updateRequest = true なら「更新を頼む」印（req）も付け、ランチャーは戻ってすぐ目録を取って一覧を出す。
+[[noreturn]] inline void back(bool updateRequest = false) {
+  Preferences p;
+  if (p.begin("cdlaunch", false)) {
+    p.putUChar("stay", 1);
+    if (updateRequest) p.putUChar("req", 1);
+    p.end();
+  }
   arm();
   esp_restart();
   for (;;) {}

@@ -20,6 +20,7 @@ namespace {
 constexpr int W = 466, CX = 233;
 constexpr uint16_t C_BG = 0x0000, C_FG = 0xFFFF, C_DIM = 0x7BEF, C_ACCENT = 0x07FF, C_WARN = 0xFD20, C_ERR = 0xF800, C_OK = 0x07E0;
 constexpr uint16_t C_CARD = 0x0841, C_SEL = 0x2124, C_BTN = 0x2945;
+constexpr int NSLOT = 3;   // ota_0〜2（各 4MB）。2 つのアプリ＋更新用の空き 1 面
 constexpr uint32_t AUTO_SPLASH_MS = 1500;   // 起動の最初にランチャーに留まれる時間
 
 // ------------------------------------------------------------ 状態
@@ -29,7 +30,7 @@ struct Slot {
   String id, ver;       // 台帳（cdlaunch の sN）の名乗り。無ければ id は "slotN"・名前は「不明のアプリ」
   bool known = false;   // 台帳に名乗りがある
 };
-Slot slots[4];
+Slot slots[NSLOT];
 Cfg cfg;
 std::vector<ctl::App> catalog;
 bool catalogLoaded = false;
@@ -77,7 +78,7 @@ void logErr(const String &m) {
 
 // ------------------------------------------------------------ 面と台帳
 void scanSlots() {
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < NSLOT; i++) {
     Slot &s = slots[i];
     s = Slot();
     s.part = esp_partition_find_first(ESP_PARTITION_TYPE_APP, (esp_partition_subtype_t)(ESP_PARTITION_SUBTYPE_APP_OTA_MIN + i), nullptr);
@@ -101,9 +102,9 @@ int actSlot(const String &id) {   // そのアプリが選んだとき起動す�
   Preferences p;
   int want = -1;
   if (p.begin("cdlaunch", true)) { want = p.getInt(ledger::actKey(id).c_str(), -1); p.end(); }
-  if (want >= 0 && want < 4 && slots[want].valid && slots[want].id == id) return want;
+  if (want >= 0 && want < NSLOT && slots[want].valid && slots[want].id == id) return want;
   int best = -1;
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < NSLOT; i++)
     if (slots[i].valid && slots[i].id == id && (best < 0 || ctl::cmpVer(slots[i].ver, slots[best].ver) > 0)) best = i;
   return best;
 }
@@ -137,19 +138,19 @@ void buildRows() {
     r.cat = findCat(id);
     r.name = r.cat ? r.cat->name : fallbackName;
     r.act = actSlot(id);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < NSLOT; i++)
       if (i != r.act && slots[i].valid && slots[i].id == id) r.other = i;
     if (r.act >= 0) r.ver = slots[r.act].ver;
     if (r.cat) {
       String newest = r.ver;
-      for (int i = 0; i < 4; i++)
+      for (int i = 0; i < NSLOT; i++)
         if (slots[i].valid && slots[i].id == id && ctl::cmpVer(slots[i].ver, newest) > 0) newest = slots[i].ver;
       r.update = r.act < 0 || newest.isEmpty() || ctl::cmpVer(r.cat->version, newest) > 0;
       r.blocked = r.cat->minLauncher.length() && ctl::cmpVer(r.cat->minLauncher, LAUNCHER_VERSION) > 0;
     }
     rows.push_back(r);
   };
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < NSLOT; i++)
     if (slots[i].valid) add(slots[i].id, slots[i].known ? slots[i].id : String("不明のアプリ（面 ") + i + "）");
   for (auto &a : catalog) add(a.id, a.name);
 }
@@ -159,14 +160,14 @@ Row *findRow(const String &id) {
   return nullptr;
 }
 
-// 入れる先の面。起動する面（act）は壊さない。空き → 同じアプリの別の面 → 2 面持つ別のアプリの控えの面
+// 入れる先の面（3 面＝2 つのアプリ＋更新用の空き 1 面）。起動する面（act）は壊さない。空き面 → 同じアプリの控えの面 → 別のアプリの控えの面（前の版）
 int chooseTarget(const String &id) {
   int act = actSlot(id);
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < NSLOT; i++)
     if (i != act && slots[i].part && !slots[i].valid) return i;
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < NSLOT; i++)
     if (i != act && slots[i].part && slots[i].id == id) return i;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < NSLOT; i++) {
     if (!slots[i].part || slots[i].id == id) continue;
     int a2 = actSlot(slots[i].id);
     if (i != a2) return i;
@@ -372,7 +373,7 @@ void drawApps() {
     cv.setTextDatum(middle_left);
     cv.setFont(&fonts::lgfxJapanGothicP_24);
     cv.setTextColor(C_FG);
-    bool failedHere = failedBoot && ledger::lastSlot() >= 0 && ledger::lastSlot() < 4 && slots[ledger::lastSlot()].id == r.id;
+    bool failedHere = failedBoot && ledger::lastSlot() >= 0 && ledger::lastSlot() < NSLOT && slots[ledger::lastSlot()].id == r.id;
     cv.drawString((failedHere ? "! " : "") + r.name, 68, y + 19);
     cv.setFont(&fonts::lgfxJapanGothicP_20);
     cv.setTextColor(col);
@@ -460,7 +461,7 @@ void drawDiag() {
                  String("ControlDeck ") + (cfg.key.length() ? "組み付け済み" : "未組み付け"),
                  "", ""};
   for (int i = 0; i < 6; i++) cv.drawString(l[i], CX, 90 + i * 30);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < NSLOT; i++) {
     cv.setTextColor(slots[i].valid ? C_FG : C_DIM);
     String s = String("面") + i + " " + (slots[i].valid ? (slots[i].id + " " + slots[i].ver) : String("空き"));
     cv.setFont(&fonts::lgfxJapanGothicP_16);
@@ -505,8 +506,8 @@ void drawResult() {
   cv.drawString(resultLine, CX, 160);
   if (resultOk && pendingBoot >= 0) {
     cv.setTextColor(C_DIM);
-    cv.drawString("起動する面は、選んだときだけ変わります", CX, 200);
-    addBtn(93, 250, 280, 52, "この版で起動", R_BOOT, 0x0320);
+    cv.drawString("古い版は次の更新まで「前の版」で残ります", CX, 200);
+    addBtn(93, 250, 280, 52, "今すぐ起動", R_BOOT, 0x0320);
     addBtn(93, 314, 280, 52, "あとで", R_LATER);
   } else {
     addBtn(143, 300, 180, 52, "戻る", R_LATER);
@@ -557,7 +558,7 @@ String buildDiag() {
   lg["auto"] = cfg.autoStart;
   JsonArray sl = d["slots"].to<JsonArray>();
   String summary;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < NSLOT; i++) {
     String s = slots[i].valid ? slots[i].id + "|" + slots[i].ver : String("");
     sl.add(s);
     if (s.length()) summary += (summary.length() ? ", " : "") + String("ota_") + i + ":" + slots[i].id + " " + slots[i].ver;
@@ -640,6 +641,7 @@ void installApp(const String &id) {
   String err = installer::install(ctl::binUrl(cfg, app), cfg.key, slots[target].part, app.size, app.sha256, progressCb);
   if (err.isEmpty()) {
     ledger::put(ledger::slotKey(target).c_str(), id + "|" + app.version);
+    setAct(id, target);   // 台帳を新しい面へ切り替える。古い面は「前の版」として残り、次の更新で空きになる
     lastInstallMsg = "installed " + id + " " + app.version + " -> ota_" + target;
     pendingBoot = target;
     resultOk = true;
@@ -660,7 +662,7 @@ void installApp(const String &id) {
 }
 
 void removeApp(const String &id) {
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < NSLOT; i++)
     if (slots[i].valid && slots[i].id == id) {
       installer::invalidate(slots[i].part);
       ledger::put(ledger::slotKey(i).c_str(), "");
@@ -692,7 +694,7 @@ void runPortal() {
 // ------------------------------------------------------------ USB のシリアル（最小のコマンド）
 void serialHelp() {
   Serial.println("ControlDeck launcher " LAUNCHER_VERSION);
-  Serial.println("commands: ver | slots | ledger | wifi | diag | erase <0-3> | help");
+  Serial.println("commands: ver | slots | ledger | wifi | diag | erase <0-2> | help");
 }
 void serialCommand(String line) {
   line.trim();
@@ -700,18 +702,18 @@ void serialCommand(String line) {
   if (line == "ver") {
     Serial.printf("launcher %s reset=%s heap=%u psram=%u\n", LAUNCHER_VERSION, resetName(esp_reset_reason()), ESP.getFreeHeap(), ESP.getFreePsram());
   } else if (line == "slots") {
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < NSLOT; i++)
       Serial.printf("ota_%d valid=%d id=%s ver=%s size=%u\n", i, slots[i].valid, slots[i].id.c_str(), slots[i].ver.c_str(), slots[i].part ? slots[i].part->size : 0);
   } else if (line == "ledger") {
     Serial.printf("try=%u ok=%u last=%d auto=%d failed=%d\n", ledger::getU("try"), ledger::getU("ok"), ledger::lastSlot(), cfg.autoStart, failedBoot);
-    for (int i = 0; i < 4; i++) Serial.printf("s%d=%s\n", i, ledger::get(ledger::slotKey(i).c_str()).c_str());
+    for (int i = 0; i < NSLOT; i++) Serial.printf("s%d=%s\n", i, ledger::get(ledger::slotKey(i).c_str()).c_str());
   } else if (line == "wifi") {   // パスワードと鍵は出さない
     Serial.printf("ssid=%s url=%s key=%s name=%s tz=%d\n", cfg.ssid.c_str(), cfg.url.c_str(), cfg.key.length() ? "set" : "none", cfg.name.c_str(), cfg.tzMin);
   } else if (line == "diag") {
     Serial.println(buildDiag());
   } else if (line.startsWith("erase ")) {
     int i = line.substring(6).toInt();
-    if (i < 0 || i > 3 || !slots[i].part) { Serial.println("bad slot"); return; }
+    if (i < 0 || i >= NSLOT || !slots[i].part) { Serial.println("bad slot"); return; }
     installer::invalidate(slots[i].part);
     ledger::put(ledger::slotKey(i).c_str(), "");
     scanSlots();
@@ -742,7 +744,7 @@ bool wantAuto(int &slot, bool stayFlag) {
   }
   if (failedBoot || stayFlag || !cfg.autoStart) return false;
   int ls = ledger::lastSlot();
-  if (ls < 0 || ls > 3 || !slots[ls].valid) return false;
+  if (ls < 0 || ls >= NSLOT || !slots[ls].valid) return false;
   slot = ls;
   return true;
 }

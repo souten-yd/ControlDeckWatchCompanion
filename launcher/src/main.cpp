@@ -838,6 +838,7 @@ void setup() {
   auto c = M5.config();
   c.output_power = false;
   M5.begin(c);
+  M5.Power.M5pm1.setLedEnLevel(false);   // 電源の横の緑のライトを消す（コンパニオン・ChaosWatch と同じ。利用者 2026-12-05）
   setCpuFrequencyMhz(80);   // 待ち受けが主。Wi-Fi は 80MHz でも使える
   Serial.begin(115200);
   setBright(120);

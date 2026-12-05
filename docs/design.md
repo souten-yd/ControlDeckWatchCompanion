@@ -352,3 +352,32 @@ A ボタン・画面の長押しの「押して話す」はどの画面でも変
 - 原因: 足元の 1 行目は幅 270・2 行目は幅 190 の固定で、y=418（24px）・441（16px）の位置の円の内側の弦（約 220・約 140）より広かった。
 - 直し: 位置を 408・434 に上げ、`capChord(y, h)`（円の半径 225・輪と余白を引いた弦の幅）で幅を出し、1 行目は 24→20→16 px と小さくして、それでも入らなければ「…」で省く。2 行目は 16px で省く。待ち受けの接続の印は 2 行目の実際の左端の左に置く。
 - 見本: `tools/host/make_screens.py` が同じ式・同じ順で描く。長い文の見本（16・17）を足した。`rain_preview` を `g++ -O1 -o rain_preview tools/host/rain_preview.cpp` で作り、`make_screens.py rain_preview assets/companions/rain/rain.pack <出力>` で一覧を出す。
+
+## 15. 相棒 kizuna（ファーム 0.5.3）
+
+利用者の依頼（2026-12-06）: 「ControlDeck buddy を souten-yd/kizuna の画像を使ってリメイクして欲しい」。対象は時計の相棒。髪留めの「M5」は消さずそのまま使う。**既定の相棒を kizuna にし、レインも選べる**（設定アプリの「相棒: kizuna／レイン／なし」）。
+
+### 15.1 素材（`assets/companions/kizuna/source/`。出どころは souten-yd/kizuna の公開リポジトリ。読むだけ）
+- `variants/`: master（肩から上の仕上げ）・blank_face（目口なしの顔）・eye_closed／half／left／right・mouth_small／medium／wide（`assets/kizuna/variants/`）。`front.png`（`assets/kizuna/base/`）・`eye_anchor.json`。blank_face2（RGB で背景が黒）と `_incoming/`（下書きで、中身は variants と同じ絵）は使わない。
+- `sheets/`: expression_sheet_v2・emotion_micro・eye_direction_set（`assets/source/`。eye_direction_set は参照のみで束には使っていない）。
+- kizuna 側の組み立て（`tools/build_variant_pack.py`）の考え方を使った: 「全体が 1 枚で目や口だけ違う絵」から**矩形だけを切り、縁を薄めて重ねる**／切る前に矩形の周りを基準の絵へ合わせる。
+
+### 15.2 束（`tools/build_kizuna_pack.py` → `kizuna.pack`。形はレインと同じ・先頭が `KZP1`。共通部分は `tools/pack_common.py`）
+- 部品: `body`（首の線から下）・`head`（blank_face の首の線から上）・目 `e-open/half/closed/left/right`・口 `m-closed/small/mid/wide`・表情 `x-listen/think/surprise/trouble/happy/laugh`（眉・目の矩形と口の矩形）。
+- 表情はセル（顔の幅 約 210px）から切る。master の顔の周りへ相似変換（倍率 約 4 倍・平行移動）で合わせ、肌の色を master に合わせる。あごの脇の白い地が入らないよう、口は本体だけの矩形に絞った。
+- **位置合わせ**: 素材は絵ごとに描き直されていて位置が違う（元の絵で最大 14px。縮小後 約 5px）。矩形の周りの窓（矩形の中は平らにして外す）で位相相関を取り、blank_face に合わせてから切る（目 −7〜−12 px・口 −9〜−14 px。整列量は `--preview` のログに出る）。レインで目が左へずれた件と同じことを避けるため、全体では合わせず部品ごとに合わせている。確認は `--preview <出力先>` の `align-idle-vs-master.png`（左 master・中 重ねた絵・右 差の 3 倍強調。顔の中はほぼ黒＝一致）と `align-parts.png`（全部品の重ね）。
+- 縮小 0.33 倍（O = 336×358）。**束 475,556 バイト**。レインの束と併せて埋め込んでも bin は 3,923,248（ランチャー用）で、4MB の面（4,194,304）の 93.5%。レインの束は外さず、束の縮小（色の段数を落とす等）も要らなかった。
+
+### 15.3 動き（`src/rain_core.h` の `pose_kz`・`shear_blit`。レインの仕組みに乗せ、頭の傾けだけ置き換えた）
+- 頭の傾き: 絵は 1 枚で首の分け目に継ぎ目が出るので、レインの「軸で回す」ではなく**首の線を軸に横へずらす**（線から離れるほどずれる。線の上で 0 なので体と継ぎ目が出ない）。体と頭は同じ上下のゆれ。1 コマの頭の写しは自前の行コピー（`pushRotateZoom` を使わないので、角の最近傍のにじみも無い）。
+- まばたき（3〜6 秒・140ms: 半目 45ms→閉 50ms→半目 45ms）。待機中は 2.5〜6 秒ごとに 0.7〜1.1 秒、目を左右へ動かす（`eye_left`・`eye_right`）。口は 4 段（閉・小・中・大。しきい値 0.12／0.35／0.65）。
+- 状態ごと: 待機=目の動き・まばたき・ゆれ／聞く=`x-listen`（見開き）で少し身を乗り出す／認識中=目を左右へ・うなずき／考え中=`x-think` で傾ける（5 秒後は目を横へ）／話し中=口パク／承認待ち=`x-surprise` で震える／エラー=`x-trouble` でうなだれる（汗は従来の印）／眠る=目を閉じ口を少し開け首を落とす／結果あり=`x-happy` ではずむ／喜ぶ=`x-laugh` で跳ねる。
+- レインにあった「手の入った絵」（耳に手・あごに手・指を立てる）は、kizuna の素材に位置の合う手の絵が無いので作っていない。
+
+### 15.4 設定・互換
+- NVS `buddy`（0 なし・1 レイン・2 kizuna）。キーが無い 0.5.2 以前の機器は、「なし」にしていれば「なし」のまま、それ以外は kizuna。`rain` キーも 0/1 で書き続ける（戻したとき用）。設定アプリの「相棒」のタップは kizuna → レイン → なし の順。
+- `POST /device/diag` の `ui.rain_cfg` は 0/1/2。
+
+### 15.5 見本・未検証
+- 見本は `tools/host/make_screens.py <rain_preview> assets/companions/kizuna/kizuna.pack <出力>`（`rain_preview` は kizuna の束も読む。目の動き・口の中の段の見本を足した）。
+- 未検証: 実機の見え方・1 コマの時間（`frame_ms`。頭の写しは 約 289×231 の画素ごとの行コピーで、回転より軽い見込み）・傾きの階段状（1 行ごとに整数 px）・薄めた縁の髪の継ぎ目が実機の画面で目立たないか。

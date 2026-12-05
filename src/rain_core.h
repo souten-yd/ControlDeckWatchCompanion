@@ -25,7 +25,8 @@ struct Pack {
   Part parts[MAX_PARTS];
   int count = 0;
   int scale1000 = 0, ow = 0, oh = 0, neckX = 0, neckY = 0;   // neck: 首の回転の中心（O 基準）
-  int headX = 0, headY = 0, headW = 0, headH = 0;             // 3 つの頭の外接（O 基準）。頭のスプライトの範囲
+  int headX = 0, headY = 0, headW = 0, headH = 0;             // 頭の外接（O 基準）。頭のスプライトの範囲（レインは 3 つの頭の外接）
+  bool kz = false;                                            // kizuna の束（"KZP1"）。頭は "head" の 1 つで、首の線（neckY）を軸にずらして傾ける
 };
 
 inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -38,7 +39,8 @@ inline const Part *find(const Pack &k, const char *name) {
 }
 
 inline bool parse(Pack &k, const uint8_t *b, size_t n) {
-  if (n < 16 || memcmp(b, "RNP1", 4) != 0) return false;
+  if (n < 16 || (memcmp(b, "RNP1", 4) != 0 && memcmp(b, "KZP1", 4) != 0)) return false;
+  k.kz = memcmp(b, "KZP1", 4) == 0;
   int cnt = rd16(b + 4);
   if (cnt <= 0 || cnt > MAX_PARTS || n < (size_t)(16 + 32 * cnt)) return false;
   k.count = cnt;
@@ -62,6 +64,7 @@ inline bool parse(Pack &k, const uint8_t *b, size_t n) {
     p.len = len;
   }
   const char *heads[3] = {"head-front", "head-left", "head-right"};
+  if (k.kz) heads[1] = heads[2] = heads[0] = "head";
   int x0 = 9999, y0 = 9999, x1 = -1, y1 = -1;
   for (auto h : heads) {
     const Part *p = find(k, h);
@@ -152,13 +155,16 @@ struct Pose {
   char layer[6][17];               // 目・眉・口の部品名（重ねる順）
   int nl = 0;
   float angle = 0;                 // 頭の傾き（度。時計回りが正）
-  float bob = 0;                   // 頭（または絵）の上下（px。下が正）
+  float bob = 0;                   // 頭（または絵）の上下（px。下が正）。kizuna は体ごと
+  float lean = 0;                  // kizuna: 頭を首の線を軸に傾ける度数（上が右へずれるのが正）。angle の代わり
 };
 
 struct Anim {
   uint32_t blinkAt = 0, blinkEnd = 0, rng = 2463534242u;
-  int mouth = 0;                   // 0 閉じ 1 小 2 大
+  int mouth = 0;                   // 0 閉じ 1 小 2 大（kizuna は 3 段目の中を足して 0..3）
   uint32_t mouthAt = 0;
+  uint32_t gazeAt = 0, gazeEnd = 0;
+  int gazeDir = 0;
   uint32_t rnd() {
     rng ^= rng << 13;
     rng ^= rng >> 17;
@@ -174,6 +180,30 @@ struct Anim {
     }
     if (now >= blinkAt + 140) blinkAt = now + 3000 + rnd() % 3000;
     return false;
+  }
+  // 待機中にときどき目を左右へ動かす（kizuna）。2.5〜6 秒ごとに 0.7〜1.1 秒。-1 左 0 正面 1 右
+  int gaze(uint32_t now) {
+    if (gazeAt == 0) gazeAt = now + 2500 + rnd() % 3500;
+    if (now >= gazeAt && now < gazeEnd) return gazeDir;
+    if (now >= gazeAt && gazeEnd <= gazeAt) {
+      gazeDir = (rnd() & 1) ? 1 : -1;
+      gazeEnd = now + 700 + rnd() % 400;
+      return gazeDir;
+    }
+    if (now >= gazeEnd && gazeEnd > 0) {
+      gazeAt = now + 2500 + rnd() % 3500;
+      gazeEnd = 0;
+    }
+    return 0;
+  }
+  // kizuna の口（4 段）。0 閉じ 1 小 2 中 3 大
+  int mouth4For(float open, uint32_t now) {
+    int want = open < 0.12f ? 0 : open < 0.35f ? 1 : open < 0.65f ? 2 : 3;
+    if (want != mouth && now - mouthAt >= 80) {
+      mouth = want;
+      mouthAt = now;
+    }
+    return mouth;
   }
   // 読み上げの口。openness（0..1）が低いと閉じ、中くらいで小、強いと大。ちらつかないよう 80ms は保つ
   int mouthFor(float open, uint32_t now) {
@@ -265,6 +295,101 @@ inline Pose pose(St s, uint32_t t, uint32_t now, float open, Anim &an) {
       break;
   }
   return p;
+}
+
+
+// ---------------------------------------------------------------- kizuna の姿勢
+// 部品: body・head（目口なし）・e-open/half/closed/left/right・m-closed/small/mid/wide・x-listen/think/surprise/trouble/happy/laugh（眉・目・口の表情）
+inline Pose pose_kz(St s, uint32_t t, uint32_t now, float open, Anim &an) {
+  Pose p;
+  p.head = "head";
+  const float tw = 6.2831853f, ts = t / 1000.0f, ns = now / 1000.0f;
+  bool blink = an.blinking(now);
+  const char *eye = "e-open";
+  if (blink) {   // 閉じ切る前後は半目: 140ms のうち 45ms 半・50ms 閉・45ms 半
+    uint32_t b = now - an.blinkAt;
+    eye = (b < 45 || b >= 95) ? "e-half" : "e-closed";
+  }
+  switch (s) {
+    case St::Idle: {
+      int g = an.gaze(now);
+      if (!blink && g) eye = g < 0 ? "e-left" : "e-right";
+      setLayers(p, {eye, "m-closed"});
+      p.lean = 1.2f * sinf(tw * ns / 4.0f);
+      p.bob = 1.5f * sinf(tw * ns / 3.2f);
+      break;
+    }
+    case St::Rec:   // 聞く: 目を見開き、相手へ少し身を乗り出す
+      setLayers(p, {"x-listen"});
+      p.lean = 2.0f + 0.8f * sinf(tw * ns / 1.6f);
+      p.bob = 1.0f * sinf(tw * ns / 1.6f);
+      break;
+    case St::Asr: {   // 聞き取り中: 目を左右へ動かし、うなずく
+      bool left = ((t / 1400) & 1) == 0;
+      setLayers(p, {left ? "e-left" : "e-right", "m-closed"});
+      p.lean = left ? -1.5f : 1.5f;
+      p.bob = 4.0f * fmaxf(0.0f, sinf(tw * ts / 1.2f));
+      break;
+    }
+    case St::Think:   // 考える: 傾けて目を横へ。長いと逆の横へ
+      if ((t % 8000) >= 5000) setLayers(p, {"e-right", "m-closed"});
+      else setLayers(p, {"x-think"});
+      p.lean = -3.0f + 0.8f * sinf(tw * ns / 2.8f);
+      p.bob = 1.0f * sinf(tw * ns / 2.0f);
+      break;
+    case St::Speak: {
+      int m = an.mouth4For(open, now);
+      setLayers(p, {eye, m == 0 ? "m-closed" : m == 1 ? "m-small" : m == 2 ? "m-mid" : "m-wide"});
+      p.lean = 2.0f * sinf(tw * ns / 2.6f) + 1.0f * open * sinf(tw * ns * 2.3f);
+      p.bob = 2.0f * open;
+      break;
+    }
+    case St::Approve:   // 承認待ち: 驚いて小刻みに震える
+      setLayers(p, {"x-surprise"});
+      p.lean = (ts < 1.5f ? 1.6f : 0.6f) * sinf(tw * ts * 3.0f);
+      p.bob = 1.0f * sinf(tw * ns / 1.4f);
+      break;
+    case St::Error:   // 困り顔。うなだれて少し傾ける
+      setLayers(p, {"x-trouble"});
+      p.lean = -2.0f + 0.5f * sinf(tw * ns / 3.0f);
+      p.bob = 2.0f;
+      break;
+    case St::Sleep:   // 目を閉じ、口を少し開けて首を落とす
+      setLayers(p, {"e-closed", "m-small"});
+      p.lean = 3.0f + 1.0f * sinf(tw * ns / 5.0f);
+      p.bob = 3.0f + 1.5f * sinf(tw * ns / 5.0f);
+      break;
+    case St::Notify:   // 結果があります: 明るい笑顔ではずむ
+      setLayers(p, {"x-happy"});
+      p.lean = 1.5f * sinf(tw * ns / 1.2f);
+      p.bob = -2.0f * fabsf(sinf(tw * ns / 1.2f));
+      break;
+    case St::Happy:   // 喜ぶ: 笑い顔で跳ねる
+      setLayers(p, {"x-laugh"});
+      p.lean = 1.0f * sinf(tw * ts * 1.2f);
+      p.bob = -4.0f * fabsf(sinf(tw * ts * 1.2f / 2.0f));
+      break;
+  }
+  return p;
+}
+
+// 頭（キー色の地の絵 h）を、下の端（首の線）を軸に傾けて d の (ox, oy) に重ねる。線から離れるほど横へずれる（ずれは線の上で 0 なので体と継ぎ目が出ない）。
+// 16 ビットの生のバッファどうしなので、キー色（swap565 のまま）の画素は写さない
+inline void shear_blit(const Surf &d, const Surf &h, int ox, int oy, float leanDeg) {
+  const float k = tanf(leanDeg * 3.14159265f / 180.0f);
+  const uint16_t key = sw(KEY);
+  for (int r = 0; r < h.h; r++) {
+    int yy = oy + r;
+    if (yy < 0 || yy >= d.h) continue;
+    int sh = (int)lroundf(k * (float)(h.h - r));
+    const uint16_t *src = &h.px[r * h.w];
+    for (int x = 0; x < h.w; x++) {
+      uint16_t v = src[x];
+      if (v == key) continue;
+      int xx = ox + x + sh;
+      if (xx >= 0 && xx < d.w) d.px[yy * d.w + xx] = v;
+    }
+  }
 }
 
 // 話している音の大きさから口の開き（0..1）。pcm の pos 付近の win サンプルの RMS を見る。

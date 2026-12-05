@@ -274,7 +274,7 @@ void present() {
 }
 
 // ---------------------------------------------------------------- 相棒の画面（0.5.0）
-bool rainOn() { return cfg.rain && rain::ready(); }          // 待ち受けに相棒を出す
+bool rainOn() { return cfg.rain && rain::ready(); }          // 待ち受けに相棒を出す（cfg.rain: 0 なし・1 レイン・2 kizuna）
 bool rainTalk() { return rainOn() && cfg.talkView; }         // 会話の画面を相棒にする
 const uint16_t C_THINK = 0xB59F;                              // 藤色（考え中）
 
@@ -803,7 +803,7 @@ void drawMenu() {
     cv.setFont(&fonts::lgfxJapanGothicP_28);
     cv.setTextDatum(top_left);
     cv.setTextColor(C_FG);
-    String l0 = String("相棒  ") + (cfg.rain ? "レイン" : "なし");
+    String l0 = String("相棒  ") + (cfg.rain == 2 ? "kizuna" : cfg.rain == 1 ? "レイン" : "なし");
     String l1 = String("会話の画面  ") + (cfg.talkView ? "相棒" : "文字");
     cv.drawString(l0, CX - rowWidth(0) / 2, ROW_Y0);
     cv.drawString(l1, CX - rowWidth(1) / 2, ROW_Y0 + ROW_H);
@@ -1244,7 +1244,7 @@ String buildDiag() {
   sh["last"] = dg.shotLast;
   JsonObject u = d["ui"].to<JsonObject>();   // 相棒の画面の描画（0.5.0）。frame_ms は塗る〜転送までの平均
   u["rain"] = rain::ready();
-  u["rain_cfg"] = cfg.rain;
+  u["rain_cfg"] = cfg.rain;   // 0 なし・1 レイン・2 kizuna
   u["talk_view"] = cfg.talkView;
   u["frames"] = ui.frames;
   if (ui.frames) {
@@ -2001,7 +2001,10 @@ bool menuInput(const m5::touch_detail_t &t) {
   if (menuView == MenuView::Look) {
     if (M5.BtnB.wasClicked() || (t.wasClicked() && t.y >= 372) || (vertical && t.distanceY() > 0)) menuView = MenuView::List;
     else if (t.wasClicked() && t.y >= ROW_Y0 && t.y < ROW_Y0 + 2 * ROW_H) {
-      if (t.y < ROW_Y0 + ROW_H) cfg.rain = cfg.rain ? 0 : 1;
+      if (t.y < ROW_Y0 + ROW_H) {
+        cfg.rain = cfg.rain == 2 ? 1 : cfg.rain == 1 ? 0 : 2;   // kizuna → レイン → なし → kizuna
+        if (cfg.rain) rain::select(cfg.rain);
+      }
       else cfg.talkView = cfg.talkView ? 0 : 1;
       store::save(cfg);
       buzz(40);
@@ -2154,6 +2157,7 @@ void setup() {
   readCoredump();
   restoreClockFromRtc();
   store::load(cfg);
+  rain::select(cfg.rain);
   lastActive = millis();
   if (M5.BtnB.isPressed() || !cfg.ready()) {
     enterSetup();

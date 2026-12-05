@@ -1,6 +1,6 @@
 // 相棒の核（src/rain_core.h）を PC でビルドし、状態ごとの絵を PPM に書く。実機と同じ RLE の描き込み・姿勢の選び方を使い、
 // 頭の回転だけは M5GFX の pushRotateZoom（最近傍）の代わりに同じ向きの最近傍を自前で書いている。
-// 使い方: rain_preview <rain.pack> <状態> <状態に入って何 ms> <口の開き 0..1> <まばたき 0/1> <出力.ppm>
+// 使い方: rain_preview <rain.pack> <状態> <状態に入って何 ms> <口の開き 0..1> <まばたき 0/1> <出力.ppm> [目の向き -1/1]
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
@@ -30,7 +30,12 @@ int main(int argc, char **argv) {
   Anim an;
   an.blinkAt = atoi(argv[5]) ? now - 10 : now + 100000;
   an.mouthAt = 0;
-  Pose p = pose((St)si, t, now, open, an);
+  if (argc > 7 && atoi(argv[7])) {   // kizuna: 目を左右へ動かしている最中の絵（-1 左・1 右）
+    an.gazeAt = now - 10;
+    an.gazeEnd = now + 500;
+    an.gazeDir = atoi(argv[7]);
+  }
+  Pose p = pk.kz ? pose_kz((St)si, t, now, open, an) : pose((St)si, t, now, open, an);
   const int W = 466, H = 466, TOP = 40;
   std::vector<uint16_t> cv(W * H, 0);
   Surf d{cv.data(), W, H};
@@ -39,7 +44,7 @@ int main(int argc, char **argv) {
     const Part *fr = find(pk, p.frame);
     blit(d, *fr, bx + fr->x, by + fr->y + bob);
   } else {
-    blit(d, *find(pk, "body"), bx + find(pk, "body")->x, by + find(pk, "body")->y);
+    blit(d, *find(pk, "body"), bx + find(pk, "body")->x, by + find(pk, "body")->y + (pk.kz ? bob : 0));
     std::vector<uint16_t> head(pk.headW * pk.headH, sw(KEY));
     Surf hs{head.data(), pk.headW, pk.headH};
     const Part *h = find(pk, p.head);
@@ -52,6 +57,11 @@ int main(int argc, char **argv) {
       }
       blit(hs, *q, q->x - pk.headX, q->y - pk.headY, true);
     }
+    if (pk.kz) {   // kizuna: 体ごと上下・頭は首の線を軸にずらして傾ける（src/rain.cpp と同じ shear_blit）
+      Surf dd{cv.data(), W, H};
+      Surf hh{head.data(), pk.headW, pk.headH};
+      shear_blit(dd, hh, bx + pk.headX, by + pk.headY + bob, p.lean);
+    } else {
     float a = p.angle * 3.14159265f / 180.0f, c = cosf(a), s = sinf(a);
     float px = pk.neckX - pk.headX, py = pk.neckY - pk.headY, dx = bx + pk.neckX, dy = by + pk.neckY + bob;
     for (int y = 0; y < H; y++)
@@ -62,6 +72,7 @@ int main(int argc, char **argv) {
         uint16_t v = sw(head[sy * pk.headW + sx]);
         if (v != KEY) cv[y * W + x] = sw(v);
       }
+    }
   }
   FILE *o = fopen(argv[6], "wb");
   fprintf(o, "P6\n%d %d\n255\n", W, H);

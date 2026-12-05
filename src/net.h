@@ -46,12 +46,21 @@ struct Status {
   bool unreadPending = false;   // 裏の仕事がまだ続いている
   String approvalId, approvalText;   // 承認待ち（無ければ空）
   String modelShort, modelWhere;     // 今の使う LLM の短い名前と local/cloud（待ち受けに小さく出す）
+  String voiceId, voiceName;         // 今の読み上げの声（id 空は既定）
+  float voiceSpeed = 0;              // 読み上げの速さ（0 は既定）
 };
 
 // 使う LLM（ControlDeck の GET /device/models）。where は "local" か "cloud"。id が空は既定（手元の自動）
 struct LlmChoice {
   String id, name, shortName, where;
 };
+
+// 読み上げの声（ControlDeck の GET /device/voices）。id が空は既定（ControlDeck 全体の設定の声）
+struct VoiceChoice {
+  String id, name;
+};
+// 速さの 5 段（サーバーの companion/voice.SPEED_STEPS と同じ。3 番目が全体の既定 1.05）
+constexpr float VOICE_SPEEDS[5] = {0.85f, 0.95f, 1.05f, 1.25f, 1.5f};
 
 struct Message {
   String role, text;
@@ -88,6 +97,11 @@ bool downloadFirmware(const Settings &s, const FwOffer &offer, void (*progress)(
 // 使える LLM の一覧と今の選択（currentId）。件数（失敗は -1 で error に理由）。選択は PUT（id 空で既定へ戻す）
 int llmChoices(const Settings &s, LlmChoice *out, int maxCount, String &currentId, String &error);
 bool llmSelect(const Settings &s, const String &id, String &error);
+// 読み上げの声の一覧と今の選択。件数（失敗は -1 で error に理由）。選択は PUT（声か速さの片方だけでもよい。速さ <0 は変えない）
+int voiceChoices(const Settings &s, VoiceChoice *out, int maxCount, String &currentId, String &error);
+bool voiceSelect(const Settings &s, const String *id, float speed, String &error);
+// 試しの文を、その声（id 空は既定）で合成して返す（保存しない。速さは今の選択）。呼び出し側が free する
+int16_t *voiceSample(const Settings &s, const String &id, size_t &samples, uint32_t &rate, String &error);
 // ニュースの一覧。件数を返す（失敗は -1 で error に理由）。理由は ControlDeck の detail（Noesis に届かない等）
 int news(const Settings &s, NewsItem *out, int maxCount, String &error);
 // ニュースの要約の読み上げ（n 番目の区切り）。chunks に区切りの総数が入る。呼び出し側が free する

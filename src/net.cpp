@@ -83,7 +83,7 @@ int postBytes(const Settings &s, const String &path, const char *type, const uin
 // 本文を PSRAM へ小分けに読む（Content-Length が分かるものだけ。maxBytes を超えるものは断る）。
 // 返事のヘッダ X-Sample-Rate・X-Chunks・X-Center-Id を拾う。失敗は nullptr と error。
 uint8_t *getBody(const Settings &s, const String &path, size_t maxBytes, uint32_t timeoutMs, size_t &len, uint32_t *rate,
-                 int *chunks, long *center, String &error) {
+                 int *chunks, long *center, String &error, const char *postJson = nullptr) {
   HTTPClient http;
   if (!beginHttp(http, apiUrl(s, path))) {
     error = "住所が正しくありません";
@@ -93,7 +93,13 @@ uint8_t *getBody(const Settings &s, const String &path, size_t maxBytes, uint32_
   const char *want[] = {"X-Sample-Rate", "X-Chunks", "X-Center-Id"};
   http.collectHeaders(want, 3);
   authorize(http, s);
-  int code = http.GET();
+  int code;
+  if (postJson) {
+    http.addHeader("Content-Type", "application/json");
+    code = http.POST((uint8_t *)postJson, strlen(postJson));
+  } else {
+    code = http.GET();
+  }
   if (code != 200) {
     String resp = code > 0 ? http.getString() : String();
     error = detailOf(resp, code);
@@ -313,6 +319,9 @@ Status status(const Settings &s) {
   st.speech = doc["speech"] | false;
   st.modelShort = String((const char *)(doc["model"]["short"] | ""));
   st.modelWhere = String((const char *)(doc["model"]["where"] | ""));
+  st.voiceId = String((const char *)(doc["voice"]["id"] | ""));
+  st.voiceName = String((const char *)(doc["voice"]["name"] | ""));
+  st.voiceSpeed = doc["voice"]["speed"] | 0.0f;
   st.shotRequested = doc["shot_requested"] | false;
   st.unreadReady = doc["unread"]["ready"] | false;
   st.unreadPending = doc["unread"]["pending"] | false;
@@ -526,6 +535,57 @@ bool llmSelect(const Settings &s, const String &id, String &error) {
     return false;
   }
   return true;
+}
+
+int voiceChoices(const Settings &s, VoiceChoice *out, int maxCount, String &currentId, String &error) {
+  JsonDocument doc;
+  if (!getJson(s, "/voices", doc, error)) return -1;
+  currentId = String((const char *)(doc["current"]["id"] | ""));
+  int n = 0;
+  for (JsonObject it : doc["voices"].as<JsonArray>()) {
+    if (n >= maxCount) break;
+    out[n].id = String((const char *)(it["id"] | ""));
+    out[n].name = String((const char *)(it["name"] | ""));
+    if (out[n].name.length()) n++;
+  }
+  if (n == 0) error = "選べる声がありません";
+  return n;
+}
+
+bool voiceSelect(const Settings &s, const String *id, float speed, String &error) {
+  HTTPClient http;
+  if (!beginHttp(http, apiUrl(s, "/voice"))) {
+    error = "住所が正しくありません";
+    return false;
+  }
+  http.setTimeout(15000);
+  http.addHeader("Content-Type", "application/json");
+  authorize(http, s);
+  JsonDocument body;
+  if (id) body["voice"] = *id;
+  if (speed >= 0) body["speed"] = speed;
+  String payload;
+  serializeJson(body, payload);
+  int code = http.PUT(payload);
+  String resp = code > 0 ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    error = detailOf(resp, code);
+    return false;
+  }
+  return true;
+}
+
+int16_t *voiceSample(const Settings &s, const String &id, size_t &samples, uint32_t &rate, String &error) {
+  JsonDocument body;
+  body["voice"] = id;
+  String payload;
+  serializeJson(body, payload);
+  size_t len = 0;
+  uint8_t *buf = getBody(s, "/voice/sample", 1024 * 1024, 60000, len, &rate, nullptr, nullptr, error, payload.c_str());
+  if (!buf) return nullptr;
+  samples = len / 2;
+  return (int16_t *)buf;
 }
 
 int kgNeighbors(const Settings &s, long centerId, Neighbor *out, int maxCount, String &centerName, String &error) {

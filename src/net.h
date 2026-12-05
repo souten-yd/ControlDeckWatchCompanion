@@ -45,6 +45,12 @@ struct Status {
   bool unreadReady = false;     // 裏で終わった結果がある（POST /result で取り出す）
   bool unreadPending = false;   // 裏の仕事がまだ続いている
   String approvalId, approvalText;   // 承認待ち（無ければ空）
+  String modelShort, modelWhere;     // 今の使う LLM の短い名前と local/cloud（待ち受けに小さく出す）
+};
+
+// 使う LLM（ControlDeck の GET /device/models）。where は "local" か "cloud"。id が空は既定（手元の自動）
+struct LlmChoice {
+  String id, name, shortName, where;
 };
 
 struct Message {
@@ -79,6 +85,9 @@ bool postScreenshot(const Settings &s, const uint8_t *png, size_t bytes);
 // ファームウェアを落として ota の空き面へ書く。sha256 が合ったときだけ切り替える（合わなければ破棄して false）。
 // progress(0..1) を呼ぶ。切り替えたら true（呼び出し側が再起動する）。
 bool downloadFirmware(const Settings &s, const FwOffer &offer, void (*progress)(float), String &error);
+// 使える LLM の一覧と今の選択（currentId）。件数（失敗は -1 で error に理由）。選択は PUT（id 空で既定へ戻す）
+int llmChoices(const Settings &s, LlmChoice *out, int maxCount, String &currentId, String &error);
+bool llmSelect(const Settings &s, const String &id, String &error);
 // ニュースの一覧。件数を返す（失敗は -1 で error に理由）。理由は ControlDeck の detail（Noesis に届かない等）
 int news(const Settings &s, NewsItem *out, int maxCount, String &error);
 // ニュースの要約の読み上げ（n 番目の区切り）。chunks に区切りの総数が入る。呼び出し側が free する

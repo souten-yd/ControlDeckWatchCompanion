@@ -64,11 +64,16 @@ bool readyNotified = false;
 int32_t psramBad = -1;     // PSRAM の自己試験の結果（psramSelfTest。合わない語の数・-1 は未実施）
 
 // ---- 設定アプリ（A+B を 1 秒押し続ける。0.4.1）
-enum class MenuView { List, Info, Confirm };
+enum class MenuView { List, Info, Confirm, Models };
 MenuView menuView = MenuView::List;
 int menuPage = 0, confirmAction = 0;   // confirmAction: 0 ペアリングをやり直す・1 再起動
 String infoRows[7];
-constexpr int MENU_ROWS = 6, MENU_ITEMS = 10;
+constexpr int MENU_ROWS = 6, MENU_ITEMS = 11;
+// 使う LLM（0.4.3）。一覧は設定アプリで開いたときだけ取る
+constexpr int MAX_LLM = 18;
+net::LlmChoice llms[MAX_LLM];
+int llmCount = 0, llmPage = 0;
+String llmCurrent;
 const uint8_t BRIGHT_LV[5] = {30, 60, 100, 140, 200};
 const uint8_t VOLUME_LV[5] = {40, 90, 140, 200, 255};
 const uint16_t DIM_LV[5] = {5, 12, 30, 60, 120};   // 暗くなるまでの秒。画面を消すのは +33 秒（既定 12→45 の比）
@@ -310,6 +315,13 @@ void drawIdle() {
   if (cfg.ready() && connState != 3) {
     cv.setFont(&fonts::lgfxJapanGothicP_20);
     cv.setTextColor(C_DIM);
+    if (st.ok && st.modelShort.length()) {       // 今の使う LLM（小さく・上の縁の近く）。クラウドは色を変える
+      cv.setFont(&fonts::lgfxJapanGothicP_16);
+      cv.setTextColor(st.modelWhere == "cloud" ? C_WARN : C_DIM);
+      cv.drawString(String(st.modelWhere == "cloud" ? "外 " : "") + st.modelShort, CX, 52);
+      cv.setFont(&fonts::lgfxJapanGothicP_20);
+      cv.setTextColor(C_DIM);
+    }
     cv.drawString("← ニュース　地図 →", CX, 398);   // 左右のスワイプ
     cv.setFont(&fonts::lgfxJapanGothicP_16);
     cv.drawString("A+B 長押しで設定", CX, 421);
@@ -448,6 +460,7 @@ const char *menuLabel(int i, char *buf, size_t n) {
     case 6: return "ペアリングをやり直す";
     case 7: return "診断を今すぐ送る";
     case 8: return "画面の写しを送る";
+    case 10: snprintf(buf, n, "使う LLM  %s", st.modelShort.length() ? st.modelShort.c_str() : "自動"); return buf;
     default: return "再起動";
   }
 }
@@ -471,6 +484,38 @@ void drawMenu() {
     cv.setTextColor(C_FG);
     cv.drawString("いいえ", 143, 334);
     cv.drawString("はい", 323, 334);
+  } else if (menuView == MenuView::Models) {
+    cv.drawString("使う LLM（この時計だけ）", CX, 40);
+    cv.setFont(&fonts::lgfxJapanGothicP_28);
+    cv.setTextDatum(top_left);
+    for (int r = 0; r < MENU_ROWS; r++) {
+      int idx = llmPage * MENU_ROWS + r;
+      if (idx >= llmCount) break;
+      bool cur = llms[idx].id == llmCurrent;
+      bool cloud = llms[idx].where == "cloud";
+      int w = rowWidth(r), x0 = CX - w / 2;
+      String name = String(cur ? "● " : "  ") + llms[idx].name;
+      while (name.length() > 3 && cv.textWidth(name) > w - 64) {
+        int n = name.length() - 1;
+        while (n > 0 && ((uint8_t)name[n] & 0xC0) == 0x80) n--;
+        name.remove(n);
+      }
+      cv.setTextColor(cur ? C_ACCENT : C_FG);
+      cv.setFont(&fonts::lgfxJapanGothicP_28);
+      cv.drawString(name, x0, ROW_Y0 + r * ROW_H);
+      cv.setFont(&fonts::lgfxJapanGothicP_16);      // 手元／クラウドを小さく
+      cv.setTextColor(cloud ? C_WARN : C_DIM);
+      cv.setTextDatum(top_right);
+      cv.drawString(cloud ? "外" : "手元", x0 + w, ROW_Y0 + r * ROW_H + 8);
+      cv.setTextDatum(top_left);
+    }
+    cv.setTextDatum(top_center);
+    cv.setFont(&fonts::lgfxJapanGothicP_20);
+    cv.setTextColor(C_DIM);
+    int pages = max(1, (llmCount + MENU_ROWS - 1) / MENU_ROWS);
+    char foot[48];
+    snprintf(foot, sizeof(foot), "外=クラウド  %s%d/%d", pages > 1 ? "▼ " : "", llmPage + 1, pages);
+    cv.drawString(foot, CX, 392);
   } else if (menuView == MenuView::Info) {
     cv.drawString("情報", CX, 40);
     cv.setTextDatum(top_left);
@@ -1219,6 +1264,38 @@ void cycleLevel(int item) {
   store::save(cfg);
 }
 
+void openModels() {
+  drawBanner("使える LLM を取っています", "", C_ACCENT);
+  if (!ensureNet(12000)) {
+    toast("Wi-Fi につながりません", "", C_ERR);
+    return;
+  }
+  String err;
+  llmCount = max(0, net::llmChoices(cfg, llms, MAX_LLM, llmCurrent, err));
+  lastNetUse = millis();
+  if (!llmCount) {
+    toast("LLM の一覧を取れません", err.c_str(), C_ERR);
+    return;
+  }
+  llmPage = 0;
+  menuView = MenuView::Models;
+}
+
+void pickModel(int idx) {
+  drawBanner("切り替えています", llms[idx].name.c_str(), C_ACCENT);
+  String err;
+  if (!ensureNet(12000) || !net::llmSelect(cfg, llms[idx].id, err)) {
+    toast("切り替えられません", err.c_str(), C_ERR);
+    return;
+  }
+  lastNetUse = millis();
+  llmCurrent = llms[idx].id;
+  st.modelShort = llms[idx].id.length() ? llms[idx].shortName : String();
+  st.modelWhere = llms[idx].where;
+  menuView = MenuView::List;
+  toast("切り替えました", llms[idx].name.c_str(), C_OK);
+}
+
 void menuPick(int item) {
   switch (item) {
     case 0: buildInfo(); break;
@@ -1229,6 +1306,7 @@ void menuPick(int item) {
     case 7: menuSendDiag(); break;
     case 8: menuSendShot(); break;
     case 9: confirmAction = 1; menuView = MenuView::Confirm; break;
+    case 10: openModels(); break;
   }
 }
 
@@ -1248,6 +1326,18 @@ bool menuInput(const m5::touch_detail_t &t) {
         delay(600);
         ESP.restart();
       }
+    } else return false;
+    return true;
+  }
+  if (menuView == MenuView::Models) {
+    if (M5.BtnB.wasClicked() || (t.wasClicked() && t.y >= 372) || (vertical && t.distanceY() > 0 && llmPage == 0)) menuView = MenuView::List;
+    else if (t.wasClicked()) {
+      int r = (t.y - ROW_Y0) / ROW_H, idx = llmPage * MENU_ROWS + r;
+      if (t.y >= ROW_Y0 && r < MENU_ROWS && idx < llmCount) pickModel(idx);
+      else return false;
+    } else if (vertical) {
+      if (t.distanceY() < 0 && (llmPage + 1) * MENU_ROWS < llmCount) llmPage++;
+      else if (t.distanceY() > 0 && llmPage > 0) llmPage--;
     } else return false;
     return true;
   }

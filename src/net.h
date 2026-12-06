@@ -104,12 +104,12 @@ bool voiceSelect(const Settings &s, const String *id, float speed, String &error
 int16_t *voiceSample(const Settings &s, const String &id, size_t &samples, uint32_t &rate, String &error);
 // ニュースの一覧。件数を返す（失敗は -1 で error に理由）。理由は ControlDeck の detail（Noesis に届かない等）
 int news(const Settings &s, NewsItem *out, int maxCount, String &error);
-// ニュースの要約の読み上げ（n 番目の区切り）。chunks に区切りの総数が入る。呼び出し側が free する
-int16_t *newsSpeech(const Settings &s, int articleId, int index, size_t &samples, uint32_t &rate, int &chunks, String &error);
+// ニュースの要約の読み上げ（n 番目の区切り）。chunks に区切りの総数、text にその区切りの字幕（X-Chunk-Text を復号。古いサーバーは空）が入る。呼び出し側が free する
+int16_t *newsSpeech(const Settings &s, int articleId, int index, size_t &samples, uint32_t &rate, int &chunks, String &text, String &error);
 // 知識の地図の PNG を PSRAM に取る（entity は id か名前。空は今日目立つ物）。呼び出し側が free する。centerId に中心の id
 uint8_t *kgmapPng(const Settings &s, const String &entity, size_t &len, long &centerId, String &error);
 // 地図に出ている隣の一覧。件数（失敗は -1）。centerName に中心の名前
 int kgNeighbors(const Settings &s, long centerId, Neighbor *out, int maxCount, String &centerName, String &error);
-// 読み上げの区切りを PSRAM に取る（呼び出し側が free する）。成功なら samples を返す
-int16_t *speechChunk(const Settings &s, const String &turn, int index, size_t &samples, uint32_t &rate, String &error);
+// 読み上げの区切りを PSRAM に取る（呼び出し側が free する）。成功なら samples を返す。text は字幕（上と同じ）
+int16_t *speechChunk(const Settings &s, const String &turn, int index, size_t &samples, uint32_t &rate, String &text, String &error);
 }  // namespace net

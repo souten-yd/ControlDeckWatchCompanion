@@ -37,14 +37,40 @@ SC = [
     ("19-待機_右を見る", "idle", 1000, 0, 0, "dim", "ボタンを押して話す", ACC, "接続中"),
     ("20-話し中_中", "speak", 1600, 0.5, 0, "speak", "さっきの件ですが、", (255, 255, 255), ""),   # kizuna は口が 4 段
     ("17-長い文_結果", "notify", 1500, 0, 0, "full-warn", "結果あり・タップで読む", WARN, "つながりません  仕事 12"),
+    # 字幕（0.5.4）: 1 区切りが 2 行に収まらないとき、再生の進みで 2 行ずつ送る。title が (REPLY, ページ) の行
+    ("21-字幕_1ページ目", "speak", 1400, 0.5, 0, "speak", ("R", 0), (255, 255, 255), ""),
+    ("22-字幕_2ページ目", "speak", 1800, 0.3, 0, "speak", ("R", 1), (255, 255, 255), ""),
+    ("24-字幕_ニュース_相棒なし", "plain", 0, 0, 0, "none", ("N", 0), (255, 255, 255), ""),
+    ("25-字幕_ニュース_相棒なし2", "plain", 0, 0, 0, "none", ("N", 1), (255, 255, 255), ""),
     ("15-喜ぶ", "happy", 800, 0, 0, "full-ok", "答えが来ました", (255, 255, 255), "読み上げの用意中"),
 ]
+
+
+REPLY = "さっきの件ですが、来週の定例会議は水曜の午後三時に決まりました。会議室は二階の大きい部屋です。"   # 返事の 1 区切り（字幕の見本）
+NEWS = "半導体大手が新しい省電力チップを発表し、来年の前半から出荷を始める予定だと明らかにした。"
 
 
 def chord(y, h):
     """丸い画面の中で、高さ h の文字の帯（中心 y）が収まる幅（src/main.cpp の capChord と同じ式）"""
     dy, r = abs(y - 233) + h / 2.0, 233 - 8
     return 0 if dy >= r else int(2.0 * math.sqrt(r * r - dy * dy)) - 6
+
+
+def subtitle_pages(d, text, font, maxw1, maxw2):
+    """src/main.cpp の buildSubtitle と同じ折り返し（字ごと・句読点は行頭に来ない）。2 行 1 組のページと文字数の目盛りを返す"""
+    hang = set("、。，．！？」』）,.!?)")
+    lines, cur = [], ""
+    for ch in text:
+        if cur and d.textlength(cur + ch, font=font) > (maxw2 if len(lines) % 2 else maxw1) and ch not in hang:
+            lines.append(cur)
+            cur = ""
+        if not cur and ch == " ":
+            continue
+        cur += ch
+    if cur:
+        lines.append(cur)
+    pages = [lines[i:i + 2] for i in range(0, len(lines), 2)]
+    return pages
 
 
 def fit(d, text, font, maxw):
@@ -65,9 +91,12 @@ def arc(d, a0, a1, col):
 def compose(row):
     name, st, ms, op, bl, ring, title, color, sub = row
     ppm = out / f"_{name}.ppm"
-    subprocess.run([prev, pack, st, str(ms), str(op), str(bl), str(ppm), str(GAZE.get(name, 0))], check=True)
-    im = Image.open(ppm).convert("RGB")
-    ppm.unlink()
+    if st == "plain":
+        im = Image.new("RGB", (466, 466), (0, 0, 0))
+    else:
+        subprocess.run([prev, pack, st, str(ms), str(op), str(bl), str(ppm), str(GAZE.get(name, 0))], check=True)
+        im = Image.open(ppm).convert("RGB")
+        ppm.unlink()
     d = ImageDraw.Draw(im)
     arc(d, 0, 360, (33, 33, 33))
     if ring == "rec":
@@ -97,6 +126,20 @@ def compose(row):
     if st == "sleep":
         d.text((352, 118), "z", fill=DIM, font=F24, anchor="mm")
         d.text((376, 92), "z", fill=DIM, font=F16, anchor="mm")
+    if isinstance(title, tuple):   # 字幕
+        kind, pg = title
+        if st == "plain":
+            F28 = ImageFont.truetype(FONT, 24)
+            pages = subtitle_pages(d, NEWS, F28, chord(233 - 14, 24) - 8, chord(233 + 22, 24) - 8)
+            d.text((233, 233 - 64), "読み上げ中", fill=ACC, font=F20, anchor="mm")
+            for n, l in enumerate(pages[min(pg, len(pages) - 1)]):
+                d.text((233, 233 - 14 + 36 * n), fit(d, l, F28, chord(233 - 14 + 36 * n, 24)), fill=color, font=F28, anchor="mm")
+            d.ellipse((0, 0, 465, 465), outline=(33, 33, 33), width=5)
+        else:
+            pages = subtitle_pages(d, REPLY, F16, chord(407, 16) - 4, chord(431, 16) - 4)
+            for n, l in enumerate(pages[min(pg, len(pages) - 1)]):
+                d.text((233, 407 + 24 * n), fit(d, l, F16, chord(407 + 24 * n, 16)), fill=color, font=F16, anchor="mm")
+        title = ""
     tf, th = F24, 24
     for f, h in ((F24, 24), (F20, 20)):   # 入らなければ 24→20→16 と小さく（実機の drawCaption と同じ）
         tf, th = f, h
@@ -104,7 +147,8 @@ def compose(row):
             break
     else:
         tf, th = F16, 16
-    d.text((233, TITLE_Y), fit(d, title, tf, chord(TITLE_Y, th)), fill=color, font=tf, anchor="mm")
+    if title:
+        d.text((233, TITLE_Y), fit(d, title, tf, chord(TITLE_Y, th)), fill=color, font=tf, anchor="mm")
     if sub:
         d.text((233, SUB_Y), fit(d, sub, F16, chord(SUB_Y, 16)), fill=DIM, font=F16, anchor="mm")
     mask = Image.new("L", im.size, 0)

@@ -80,18 +80,37 @@ int postBytes(const Settings &s, const String &path, const char *type, const uin
   return code;
 }
 
+// パーセント符号化（UTF-8）を戻す。壊れた並び（% の後が 16 進でない）はそのまま残す
+String percentDecode(const String &in) {
+  String out;
+  out.reserve(in.length());
+  auto hex = [](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    int a, b;
+    if (c == '%' && i + 2 < in.length() && (a = hex(in[i + 1])) >= 0 && (b = hex(in[i + 2])) >= 0) {
+      out += (char)(a * 16 + b);
+      i += 2;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
 // 本文を PSRAM へ小分けに読む（Content-Length が分かるものだけ。maxBytes を超えるものは断る）。
-// 返事のヘッダ X-Sample-Rate・X-Chunks・X-Center-Id を拾う。失敗は nullptr と error。
+// 返事のヘッダ X-Sample-Rate・X-Chunks・X-Center-Id・X-Chunk-Text（字幕。UTF-8 のパーセント符号化）を拾う。失敗は nullptr と error。
+// text に入るのは復号した文字（古いサーバーはヘッダが無く空のまま）。
 uint8_t *getBody(const Settings &s, const String &path, size_t maxBytes, uint32_t timeoutMs, size_t &len, uint32_t *rate,
-                 int *chunks, long *center, String &error, const char *postJson = nullptr) {
+                 int *chunks, long *center, String &error, const char *postJson = nullptr, String *text = nullptr) {
   HTTPClient http;
   if (!beginHttp(http, apiUrl(s, path))) {
     error = "住所が正しくありません";
     return nullptr;
   }
   http.setTimeout(timeoutMs);
-  const char *want[] = {"X-Sample-Rate", "X-Chunks", "X-Center-Id"};
-  http.collectHeaders(want, 3);
+  const char *want[] = {"X-Sample-Rate", "X-Chunks", "X-Center-Id", "X-Chunk-Text"};
+  http.collectHeaders(want, 4);
   authorize(http, s);
   int code;
   if (postJson) {
@@ -114,6 +133,7 @@ uint8_t *getBody(const Settings &s, const String &path, size_t maxBytes, uint32_
   }
   if (rate && http.hasHeader("X-Sample-Rate")) *rate = http.header("X-Sample-Rate").toInt();
   if (chunks && http.hasHeader("X-Chunks")) *chunks = http.header("X-Chunks").toInt();
+  if (text) *text = http.hasHeader("X-Chunk-Text") ? percentDecode(http.header("X-Chunk-Text")) : String();
   if (center && http.hasHeader("X-Center-Id")) *center = http.header("X-Center-Id").toInt();
   uint8_t *buf = (uint8_t *)ps_malloc(size);
   if (!buf) {
@@ -458,17 +478,17 @@ bool downloadFirmware(const Settings &s, const FwOffer &offer, void (*progress)(
   return true;
 }
 
-int16_t *speechChunk(const Settings &s, const String &turn, int index, size_t &samples, uint32_t &rate, String &error) {
+int16_t *speechChunk(const Settings &s, const String &turn, int index, size_t &samples, uint32_t &rate, String &text, String &error) {
   size_t len = 0;
-  uint8_t *buf = getBody(s, "/turns/" + turn + "/speech/" + String(index), 1024 * 1024, 60000, len, &rate, nullptr, nullptr, error);  // 合成を待つ
+  uint8_t *buf = getBody(s, "/turns/" + turn + "/speech/" + String(index), 1024 * 1024, 60000, len, &rate, nullptr, nullptr, error, nullptr, &text);  // 合成を待つ
   if (!buf) return nullptr;
   samples = len / 2;
   return (int16_t *)buf;
 }
 
-int16_t *newsSpeech(const Settings &s, int articleId, int index, size_t &samples, uint32_t &rate, int &chunks, String &error) {
+int16_t *newsSpeech(const Settings &s, int articleId, int index, size_t &samples, uint32_t &rate, int &chunks, String &text, String &error) {
   size_t len = 0;
-  uint8_t *buf = getBody(s, "/news/" + String(articleId) + "/speech?n=" + String(index), 1024 * 1024, 60000, len, &rate, &chunks, nullptr, error);
+  uint8_t *buf = getBody(s, "/news/" + String(articleId) + "/speech?n=" + String(index), 1024 * 1024, 60000, len, &rate, &chunks, nullptr, error, nullptr, &text);
   if (!buf) return nullptr;
   samples = len / 2;
   return (int16_t *)buf;

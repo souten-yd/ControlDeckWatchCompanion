@@ -212,6 +212,8 @@ String urlEncode(const String &v) {
 namespace {
 constexpr uint32_t WIFI_RETRY_MS = 12000;   // 前の begin からこの間は重ねない（wifiWait の 12〜15 秒より後に次の試しになる）
 uint32_t beganAt = 0;
+uint32_t surveyAt = 0;
+wifireason::Survey survey;
 volatile int lastReason = 0;
 bool hooked = false;
 
@@ -262,7 +264,45 @@ void wifiBegin(const Settings &s) {
   }
   lastReason = 0;
   beganAt = millis();
+  scanAllChannels();
   WiFi.begin(s.ssid.c_str(), s.wifiPass.c_str());
+}
+
+// 0.5.6: 全部のチャンネルを調べ、同じ名前の AP のうち電波の最も強いものへつなぐ。
+// 既定（WIFI_FAST_SCAN）は同じ名前の AP を最初に見つけた所で調べるのをやめ、そこへつなぐ（sort は効かない）。
+// 近所に同じ初期名の機器や中継器があると、別の AP で鍵の交換が時間切れ（reason 15）になり続ける。
+void scanAllChannels() {
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+}
+
+const wifireason::Survey &wifiSurvey() { return survey; }
+
+void wifiSurveyNow(const String &ssid) {
+  if (ssid.isEmpty()) return;
+  if (surveyAt && millis() - surveyAt < 300000) return;   // 5 分に 1 回まで（調べる間は 2〜3 秒止まる）
+  surveyAt = millis();
+  const int keep = lastReason;     // 自分で切ると reason 8 が来るので、つながらなかった理由を残す
+  WiFi.disconnect(false, false);   // 接続を試している最中は調べられない
+  delay(100);
+  int n = WiFi.scanNetworks(false, true);
+  wifireason::Survey s;
+  s.same = 0;
+  for (int i = 0; i < n; i++) {
+    if (WiFi.SSID(i) != ssid) continue;
+    if (s.same == 0 || WiFi.RSSI(i) > s.bestRssi) {
+      s.bestRssi = WiFi.RSSI(i);
+      s.bestCh = WiFi.channel(i);
+      s.auth = (int)WiFi.encryptionType(i);
+    }
+    s.same++;
+  }
+  WiFi.scanDelete();
+  if (n < 0) s.same = -1;   // 調べられなかった
+  survey = s;
+  lastReason = keep;
+  beganAt = 0;              // 次の wifiBegin はすぐ始めてよい
+  Serial.printf("[wifi] survey same_ssid=%d best_rssi=%d ch=%d auth=%d\n", s.same, s.bestRssi, s.bestCh, s.auth);
 }
 
 bool wifiUp() { return WiFi.status() == WL_CONNECTED; }
@@ -281,19 +321,8 @@ void wifiOff() {
 
 int wifiLastReason() { return lastReason; }
 
-// 画面の 2 行目に出す短い理由（日本語）。切れた理由が無ければ空
-const char *wifiReasonJa(int r) {
-  switch (r) {
-    case 0: case 8: return "";   // 8 は自分で切ったとき
-    case 2: case 204: return "認証の時間切れ";
-    case 15: case 202: return "パスワード違い";
-    case 200: return "電波が弱い";
-    case 201: return "Wi-Fi が見つからない";
-    case 203: case 5: return "接続を断られた";
-    case 205: return "接続に失敗";
-    default: return "切れた理由 ";
-  }
-}
+// 画面の 2 行目に出す短い理由（日本語）。言葉は wifi_reason.h（周りを調べた結果で選ぶ）
+const char *wifiReasonJa(int r) { return wifireason::ja(r, survey); }
 
 bool pair(const Settings &s, const String &code, String &keyOut, String &error) {
   HTTPClient http;

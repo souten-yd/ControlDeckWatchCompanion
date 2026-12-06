@@ -1035,7 +1035,10 @@ bool ensureNet(uint32_t timeoutMs) {
   net::wifiBegin(cfg);
   bool ok = net::wifiWait(timeoutMs);
   if (ok) dg.wifiConnectMs = millis() - began;
-  else dg.wifiFail++;
+  else {
+    dg.wifiFail++;
+    net::wifiSurveyNow(cfg.ssid);   // 同じ名前の AP の数・強さを調べ、画面と診断の理由に使う（5 分に 1 回まで）
+  }
   lastNetUse = millis();
   return ok;
 }
@@ -1250,6 +1253,13 @@ String buildDiag() {
   w["connect_s"] = dg.wifiConnectMs / 1000.0f;
   w["fail"] = dg.wifiFail;
   w["last_reason"] = net::wifiLastReason();   // 最後に切れた理由（wifi_err_reason_t。0 は無し）
+  {
+    const auto &sv = net::wifiSurvey();   // つながらなかった後に調べた周りの様子（-1 は未調査）。パスワードは入らない
+    w["same_ssid"] = sv.same;
+    w["best_rssi"] = sv.bestRssi;
+    w["best_ch"] = sv.bestCh;
+    w["auth"] = sv.auth;
+  }
   JsonObject m = d["mem"].to<JsonObject>();
   m["heap"] = ESP.getFreeHeap();
   m["heap_min"] = ESP.getMinFreeHeap();

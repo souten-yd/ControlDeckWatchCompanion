@@ -1,6 +1,7 @@
 // ControlDeck の機器側 API（/api/v1/companion/device/*）を呼ぶ。Wi-Fi は必要なときだけ入れる。
 #pragma once
 #include <Arduino.h>
+#include "wifi_reason.h"
 #include <ArduinoJson.h>
 #include "store.h"
 
@@ -81,7 +82,10 @@ bool wifiWait(uint32_t timeoutMs);          // つながるまで待つ
 bool wifiUp();
 void wifiOff();
 int wifiLastReason();                        // 最後に切れた理由（wifi_err_reason_t。0 は無し）
-const char *wifiReasonJa(int reason);       // 画面用の短い理由（日本語）
+const char *wifiReasonJa(int reason);       // 画面用の短い理由（日本語。周りを調べた結果で選ぶ）
+void scanAllChannels();                      // 次の WiFi.begin を「全チャンネルを調べて最も強い同名の AP へ」にする（0.5.6）
+void wifiSurveyNow(const String &ssid);      // つながらなかった後に周りを 1 回調べる（同名の AP の数・強さ。5 分に 1 回まで）
+const wifireason::Survey &wifiSurvey();      // 最後に調べた結果（same = -1 は未調査）
 
 bool pair(const Settings &s, const String &code, String &keyOut, String &error);
 Reply talk(const Settings &s, const uint8_t *pcm, size_t bytes);

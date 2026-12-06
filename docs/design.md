@@ -417,3 +417,11 @@ A ボタン・画面の長押しの「押して話す」はどの画面でも変
 ### 17.3 未検証
 - 実機での見え方・`frame_ms`（混ぜ合わせは 1 コマ約 6 万画素の行ごとの計算。実機未計測）。
 
+### 17.4 Wi-Fi の再試行と切れた理由（0.5.5）
+実機（0.5.4）で「Wi-Fi につながらない」と出て、シリアルには約 17 秒ごとに `E wifi:sta is connecting, cannot set config`・`STA.cpp:417 connect(): STA clear config failed! 0x3006: ESP_ERR_WIFI_STATE` だけが出て理由が分からなかった（0.5.2 からの Wi-Fi の差分は無い。同じ家の Wi-Fi に CoreS3 はつながる）。
+- 原因の見立て: 15 秒待って失敗した後、次の `ensureNet` が **内部で接続の最中の `WiFi.begin` を重ねて**いた（`WiFi.status()` は接続の最中も WL_DISCONNECTED/IDLE なので `status()` では判別できない）。0x3006 はその副作用で、つながらない原因そのものではない。
+- 直し（`net::wifiBegin`）: 前の begin から 12 秒（`WIFI_RETRY_MS`）は重ねない。それ以上たった再試行は、`WiFi.disconnect(false,false)` で前の試しを止め 150ms 置いてから始める。`wifiOff` で記録をリセット。
+- 理由: `WiFi.onEvent` で `STA_DISCONNECTED` の reason（wifi_err_reason_t）を取り、シリアルに `[wifi] disconnected reason N (名前)`、つながったら `[wifi] connected ssid=… rssi=… ch=…`。**パスワードは出さない**。診断 `wifi.last_reason` に最後の理由（0 は無し）。画面の接続の言葉（待ち受けの 2 行目・状態の画面）は「つながりません・パスワード違い（15/202）／Wi-Fi が見つからない（201）／電波が弱い（200）／認証の時間切れ（2/204）／接続を断られた（203/5）／接続に失敗（205）／切れた理由 N」。reason 8（自分で切った）は出さない。
+- Brownout 対策（送信電力の段階上げ・`setTxPower`）は**入れていない**。ChaosWatch→ランチャーの切替時の Brownout は再起動直後の 1 回で、Wi-Fi の送信が原因という根拠が無い（電池・給電の側の可能性）。再発して Wi-Fi 開始の直後と分かったら、そのとき入れる。
+- 未検証: 実機でのつながり方（シリアルの理由が何と出るか）。
+

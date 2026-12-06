@@ -475,6 +475,18 @@ rain::St idleRainState() {
 
 void drawIdleText();
 
+// 接続の状態の言葉。つながらないときは、最後に切れた理由を短く添える（0.5.5。例: つながりません・パスワード違い）
+String connLabel() {
+  if (connState == 2) {
+    int r = net::wifiLastReason();
+    String t = net::wifiReasonJa(r);
+    if (t.endsWith(" ")) t += String(r);
+    if (t.length()) return String("つながりません・") + t;
+    return "つながりません";
+  }
+  return connState == 1 ? "接続中" : connState == 3 ? "鍵が無効です" : "未確認";
+}
+
 // 待ち受け（相棒が主役）。時刻は上の縁に小さく。大きな印は出さず、要対応・接続・電池（縁の輪）だけ
 void drawIdleRain() {
   uint32_t t0 = millis();
@@ -521,7 +533,7 @@ void drawIdleRain() {
   } else {
     title = clockKnown() && connState != 3 ? "ボタンを押して話す" : "BtnB 長押しで設定";
   }
-  const char *label = connState == 1 ? "接続中" : connState == 2 ? "つながりません" : connState == 3 ? "鍵が無効です" : "未確認";
+  String label = connLabel();
   sub = label;
   if (st.ok && st.jobs > 0) sub += String("  仕事 ") + st.jobs;
   int subLeft = CX;
@@ -581,7 +593,7 @@ void drawIdleText() {
     cv.drawString(buf, CX, 302);
   }
   // 接続の状態（小さな点と言葉）
-  const char *label = connState == 1 ? "接続中" : connState == 2 ? "つながりません" : connState == 3 ? "鍵が無効です" : "";
+  String label = connLabel();
   uint16_t color = connState == 1 ? C_OK : connState == 0 ? C_DIM : C_ERR;
   cv.fillCircle(CX - 70, 350, 6, color);
   cv.setFont(&fonts::lgfxJapanGothicP_24);
@@ -1237,6 +1249,7 @@ String buildDiag() {
   w["rssi"] = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
   w["connect_s"] = dg.wifiConnectMs / 1000.0f;
   w["fail"] = dg.wifiFail;
+  w["last_reason"] = net::wifiLastReason();   // 最後に切れた理由（wifi_err_reason_t。0 は無し）
   JsonObject m = d["mem"].to<JsonObject>();
   m["heap"] = ESP.getFreeHeap();
   m["heap_min"] = ESP.getMinFreeHeap();

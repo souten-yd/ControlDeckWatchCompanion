@@ -204,10 +204,64 @@ String urlEncode(const String &v) {
 }
 }  // namespace
 
+// ---- Wi-Fi（0.5.5）
+// 0.5.4 まで: 15 秒待って失敗した後、次の ensureNet が接続の最中（内部では connecting）の WiFi.begin を重ね、
+// 「sta is connecting, cannot set config」「STA clear config failed 0x3006」が約 17 秒ごとに出るだけで理由が分からなかった。
+// → 接続を試している間は begin を重ねない。再試行は WIFI_RETRY_MS 以上あけ、重ねる前に disconnect で前の試しを止めて落ち着かせる。
+// 切れた理由（wifi_err_reason_t）はイベントで取り、シリアル・診断・画面に出す。パスワードは出さない。
+namespace {
+constexpr uint32_t WIFI_RETRY_MS = 12000;   // 前の begin からこの間は重ねない（wifiWait の 12〜15 秒より後に次の試しになる）
+uint32_t beganAt = 0;
+volatile int lastReason = 0;
+bool hooked = false;
+
+const char *reasonName(int r) {
+  switch (r) {
+    case 1: return "UNSPECIFIED";
+    case 2: return "AUTH_EXPIRE";
+    case 3: return "AUTH_LEAVE";
+    case 4: return "ASSOC_EXPIRE";
+    case 5: return "ASSOC_TOOMANY";
+    case 8: return "ASSOC_LEAVE";
+    case 15: return "4WAY_HANDSHAKE_TIMEOUT";
+    case 200: return "BEACON_TIMEOUT";
+    case 201: return "NO_AP_FOUND";
+    case 202: return "AUTH_FAIL";
+    case 203: return "ASSOC_FAIL";
+    case 204: return "HANDSHAKE_TIMEOUT";
+    case 205: return "CONNECTION_FAIL";
+    default: return "?";
+  }
+}
+
+void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
+  if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    int r = info.wifi_sta_disconnected.reason;
+    lastReason = r;
+    Serial.printf("[wifi] disconnected reason %d (%s)\n", r, reasonName(r));
+  } else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    lastReason = 0;
+    Serial.printf("[wifi] connected ssid=%s rssi=%d ch=%d\n", WiFi.SSID().c_str(), WiFi.RSSI(), WiFi.channel());
+  }
+}
+}  // namespace
+
 void wifiBegin(const Settings &s) {
+  if (!hooked) {
+    hooked = true;
+    WiFi.onEvent(onWifiEvent);
+  }
   if (WiFi.status() == WL_CONNECTED) return;
+  const bool sta = (WiFi.getMode() & WIFI_MODE_STA) != 0;
+  if (sta && beganAt && millis() - beganAt < WIFI_RETRY_MS) return;   // 試している最中。重ねない
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);  // 使うときだけ点け、15 秒で切る（wifiOff）。省電力のままだと大きな送信が失敗する
+  if (sta && beganAt) {   // 前の試しが終わった後の再試行: 前の接続の状態を止めてから始める（connecting のまま重ねない）
+    WiFi.disconnect(false, false);
+    delay(150);
+  }
+  lastReason = 0;
+  beganAt = millis();
   WiFi.begin(s.ssid.c_str(), s.wifiPass.c_str());
 }
 
@@ -222,6 +276,23 @@ bool wifiWait(uint32_t timeoutMs) {
 void wifiOff() {
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
+  beganAt = 0;
+}
+
+int wifiLastReason() { return lastReason; }
+
+// 画面の 2 行目に出す短い理由（日本語）。切れた理由が無ければ空
+const char *wifiReasonJa(int r) {
+  switch (r) {
+    case 0: case 8: return "";   // 8 は自分で切ったとき
+    case 2: case 204: return "認証の時間切れ";
+    case 15: case 202: return "パスワード違い";
+    case 200: return "電波が弱い";
+    case 201: return "Wi-Fi が見つからない";
+    case 203: case 5: return "接続を断られた";
+    case 205: return "接続に失敗";
+    default: return "切れた理由 ";
+  }
 }
 
 bool pair(const Settings &s, const String &code, String &keyOut, String &error) {

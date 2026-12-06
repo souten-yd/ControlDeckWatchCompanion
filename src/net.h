@@ -80,6 +80,8 @@ void wifiBegin(const Settings &s);          // つなぎ始める（待たない
 bool wifiWait(uint32_t timeoutMs);          // つながるまで待つ
 bool wifiUp();
 void wifiOff();
+int wifiLastReason();                        // 最後に切れた理由（wifi_err_reason_t。0 は無し）
+const char *wifiReasonJa(int reason);       // 画面用の短い理由（日本語）
 
 bool pair(const Settings &s, const String &code, String &keyOut, String &error);
 Reply talk(const Settings &s, const uint8_t *pcm, size_t bytes);

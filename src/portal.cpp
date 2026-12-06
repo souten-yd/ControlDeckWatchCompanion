@@ -42,10 +42,16 @@ void showForm(const String &note = "", bool ok = false) {
   String h = "<h1>ControlDeck コンパニオン</h1>";
   if (note.length()) h += String("<p class=") + (ok ? "o" : "e") + ">" + esc(note) + "</p>";
   h += "<form method=post action=/save>";
+#ifdef CDC_LAUNCHER
+  // ランチャー入り（0.5.6）: Wi-Fi はランチャーの設定（cdwifi）を読むだけ。変えるのは ControlDeck の「USB でつないで登録」
+  h += "<label>Wi-Fi</label><p>" + (cfg->ssid.length() ? esc(cfg->ssid) : String("（未設定）")) +
+       "<br><small>Wi-Fi は ControlDeck の 設定 › アカウント › コンパニオン機器 ›「USB でつないで登録」で変えます（全アプリ共通）</small></p>";
+#else
   h += "<label>Wi-Fi の名前（2.4GHz）</label><input name=ssid list=nets value='" + esc(cfg->ssid) + "' required>";
   h += "<datalist id=nets>" + scanOptions + "</datalist>";
   h += "<label>Wi-Fi のパスワード</label><input name=pass type=password autocomplete=off placeholder='" +
        String(cfg->wifiPass.length() ? "（変えないなら空のまま）" : "") + "'>";
+#endif
   h += "<label>ControlDeck の住所</label><input name=url value='" + esc(cfg->url) +
        "' placeholder='http://192.168.1.10:8765' required><small>例: http://この PC の IP:8765</small>";
   h += "<label>組み付けの番号（6 桁）</label><input name=code inputmode=numeric pattern='[0-9]{6}' maxlength=6 placeholder='" +
@@ -59,8 +65,10 @@ void showForm(const String &note = "", bool ok = false) {
 
 void handleSave() {
   Settings next = *cfg;
+#ifndef CDC_LAUNCHER   // ランチャー入りは Wi-Fi を変えない（上の showForm）
   next.ssid = server.arg("ssid");
   if (server.arg("pass").length()) next.wifiPass = server.arg("pass");
+#endif
   String url = server.arg("url");
   url.trim();
   while (url.endsWith("/")) url.remove(url.length() - 1);
@@ -76,15 +84,21 @@ void handleSave() {
   String code = server.arg("code");
   code.trim();
   if (next.ssid.isEmpty()) {
+#ifdef CDC_LAUNCHER
+    showForm("Wi-Fi が未設定です。ControlDeck の「USB でつないで登録」で設定してください");
+#else
     showForm("Wi-Fi の名前を入れてください");
+#endif
     return;
   }
   message = "Wi-Fi につないでいます…";
   WiFi.disconnect(false);
+  net::scanAllChannels();
   WiFi.begin(next.ssid.c_str(), next.wifiPass.c_str());
   if (!net::wifiWait(20000)) {
     message = "Wi-Fi につながりません";
-    showForm("Wi-Fi につながりませんでした。名前とパスワードを確かめてください（2.4GHz のみ）");
+    net::wifiSurveyNow(next.ssid);
+    showForm(String("Wi-Fi につながりませんでした（") + net::wifiReasonJa(net::wifiLastReason()) + "）。名前とパスワード・電波を確かめてください（2.4GHz のみ）");
     return;
   }
   if (code.length()) {

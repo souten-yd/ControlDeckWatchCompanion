@@ -43,6 +43,13 @@ jobs:
           pip install "https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip"
           pio --version
 
+      # Wi-Fi の設定の持ち方と理由の言葉の試験（PC で動く。単体・ランチャー入りの 2 通り）
+      - name: Host tests (Wi-Fi)
+        run: |
+          for f in "" "-DCDC_LAUNCHER=1"; do
+            g++ -std=c++17 -Wall $f -Itools/host/fake -Isrc tools/host/test_wifi.cpp -o /tmp/test_wifi && /tmp/test_wifi
+          done
+
       # 単体用は先に写しておく。次の手順で PLATFORMIO_BUILD_FLAGS を変えると、PlatformIO が .pio/build を丸ごと作り直して消すため
       - name: Build (companion, standalone)
         run: |

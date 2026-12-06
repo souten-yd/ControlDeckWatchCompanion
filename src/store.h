@@ -26,7 +26,10 @@ inline Preferences &prefs() {
   return p;
 }
 // Wi-Fi・ControlDeck の住所・鍵・名前・時差は、ランチャーと共有する NVS `cdwifi`（ssid / pass）・`cdctl`（url / key / name / tz）を先に読み、
-// 無い項目は 0.4.x の `cdcomp` から読む。書くときは両方（ランチャーが無い単体のビルドでも、ランチャー入りでも同じ設定が見える）。
+// 無い項目は 0.4.x の `cdcomp` から読む。
+// 書くとき: 単体のビルドは両方へ書く。ランチャー入り（CDC_LAUNCHER）は Wi-Fi を書かない（0.5.6）。
+//   Wi-Fi の正本はランチャーの cdwifi 1 つ。変えるのはランチャー（ControlDeck の「USB でつないで登録」の prov）だけで、
+//   アプリは読むだけ。こうすると USB の登録 1 回で全アプリの Wi-Fi が直り、アプリが起動時に読んだ古い値で上書きすることもない。
 inline void load(Settings &s) {
   auto &p = prefs();
   p.begin("cdcomp", true);
@@ -66,8 +69,10 @@ inline void load(Settings &s) {
 inline void save(const Settings &s) {
   auto &p = prefs();
   p.begin("cdcomp", false);
+#ifndef CDC_LAUNCHER
   p.putString("ssid", s.ssid);
   p.putString("wpass", s.wifiPass);
+#endif
   p.putString("url", s.url);
   p.putString("key", s.key);
   p.putString("name", s.name);
@@ -80,11 +85,13 @@ inline void save(const Settings &s) {
   p.putUChar("buddy", s.rain);
   p.putUChar("tview", s.talkView);
   p.end();
+#ifndef CDC_LAUNCHER
   if (p.begin("cdwifi", false)) {
     p.putString("ssid", s.ssid);
     p.putString("pass", s.wifiPass);
     p.end();
   }
+#endif
   if (p.begin("cdctl", false)) {
     p.putString("url", s.url);
     p.putString("key", s.key);

@@ -38,6 +38,7 @@ NECK_X = 722                   # 傾きの軸の x（顔の中心。傾きは「
 EYE_RECT = (495, 350, 440, 220)
 MOUTH_RECT = (580, 555, 260, 150)
 CELL_MOUTH_RECT = (630, 565, 160, 105)   # 表情の口。セルは輪郭の形が違い、あごの脇の白い地が入るので、口の本体だけに絞る
+FADE_ROWS = 44                     # 体の下端を黒へ溶かす高さ（時計の画面の px。0.5.5）。体の絵は y≈399 で水平に切れて下が黒い帯なので、切れ目が見えないようにする
 FEATHER = 16                       # 矩形の縁を透明へ薄める幅（元の絵の px）
 
 EYES = {"e-open": "master", "e-half": "eye_half", "e-closed": "eye_closed", "e-left": "eye_left", "e-right": "eye_right"}
@@ -164,6 +165,25 @@ def skin_median(rgb, rect):
     return np.median(a[m], axis=0) if m.any() else np.array([255.0, 255.0, 255.0])
 
 
+def canvas_rgb(im):
+    b = Image.new("RGB", im.size, (255, 255, 255))
+    b.paste(im.convert("RGB"))
+    return b
+
+
+def lm_shift(ref, img, rect, thr, lim=24):
+    """矩形の中の暗い画素（輝度 thr 未満）の重心を ref に揃える移動量 (dx, dy)。±lim に収める"""
+    x, y, w, h = rect
+
+    def cen(im):
+        a = np.asarray(im.crop((x, y, x + w, y + h)).convert("L"), dtype=np.float64)
+        ys, xs = np.nonzero(a < thr)
+        return (xs.mean(), ys.mean()) if len(xs) else (w / 2, h / 2)
+
+    (rx, ry), (ix, iy) = cen(ref), cen(img)
+    return int(np.clip(round(rx - ix), -lim, lim)), int(np.clip(round(ry - iy), -lim, lim))
+
+
 def cell_part(master_flat, master, name, log):
     sheet, box = SHEETS[name]
     cell = Image.open(SRC / "sheets" / f"{sheet}.png").convert("RGB").crop(box)
@@ -177,9 +197,31 @@ def cell_part(master_flat, master, name, log):
     k = skin_median(master_flat, probe) / np.maximum(skin_median(canvas, probe), 1)
     arr = np.clip(np.asarray(canvas, dtype=np.float64) * k, 0, 255).astype(np.uint8)
     out = Image.fromarray(arr, "RGB").convert("RGBA")
-    res = cut_part(out, EYE_RECT)   # 眉・目と口の 2 つの矩形を 1 つの部品にまとめる（間は透明）
-    res.alpha_composite(cut_part(out, CELL_MOUTH_RECT))
+    # 目と口をそれぞれ master の位置へ寄せる（0.5.5）。セルは顔の輪郭が違い、全体の相似変換だけでは目・口が master の位置から数 px ずれる
+    # （待機→聞くで目と口が跳ねて見えた）。暗い画素の重心を master の待機の顔と揃える。開いた口（笑う・喜ぶ・驚く）は重心が別物なので、口は寄せない（驚くは横だけ）
+    ey = lm_shift(master_flat, canvas_rgb(out), EYE_RECT, 70) if name != "x-laugh" else (0, 0)
+    my = lm_shift(master_flat, canvas_rgb(out), CELL_MOUTH_RECT, 175)
+    if name in ("x-happy", "x-laugh"):
+        my = (0, 0)   # 口が開いていて重心が別物。寄せない
+    elif name == "x-surprise":
+        my = (my[0], 0)
+    log.append(f"  {name:11s} 目の寄せ {ey} 口の寄せ {my}（元の絵の px）")
+    res = cut_part(shifted(out, *ey), EYE_RECT)   # 眉・目と口の 2 つの矩形を 1 つの部品にまとめる（間は透明）
+    res.alpha_composite(cut_part(shifted(out, *my), CELL_MOUTH_RECT))
     return res
+
+
+def fade_bottom(im, rows):
+    """体の絵の下端 rows 行（元の絵の px）のアルファを下ほど薄くする（smoothstep。いちばん下で 0）。束を作る段で絵に焼き込むので、
+    描画の重さは増えない。描くとき下は黒（背景）と混ざるので、黒へ溶ける"""
+    if rows <= 0:
+        return
+    y1 = CROP[3]
+    a = np.asarray(im, dtype=np.float64).copy()
+    for y in range(y1 - rows, y1):
+        t = (y1 - y - 0.5) / rows   # 1 → 0（上から下）
+        a[y, :, 3] *= t * t * (3 - 2 * t)
+    im.paste(Image.fromarray(np.clip(a + 0.5, 0, 255).astype(np.uint8), "RGBA"))
 
 
 def build(preview=None):
@@ -195,6 +237,7 @@ def build(preview=None):
     head.paste(clear.crop((0, CUT_Y, W, H)), (0, CUT_Y))
     body.paste(clear.crop((0, 0, W, CUT_Y)), (0, 0))
     parts["body"], parts["head"] = body, head
+    fade_bottom(body, round(FADE_ROWS / SCALE))
     # 目・口: 矩形の周りを blank_face に合わせてから切る
     for table, rect in ((EYES, EYE_RECT), (MOUTHS, MOUTH_RECT)):
         for pname, src in table.items():
@@ -272,5 +315,11 @@ def write_preview(d, master, blank, parts):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--preview", help="位置合わせの見本の出力先")
+    ap.add_argument("--fade", type=int, help="体の下端を溶かす高さ（画面の px）。既定は FADE_ROWS")
+    ap.add_argument("--out", help="束の出力先（比較用。既定はリポジトリの kizuna.pack）")
     a = ap.parse_args()
+    if a.fade is not None:
+        FADE_ROWS = a.fade
+    if a.out:
+        OUT = Path(a.out)
     sys.exit(0 if build(a.preview) else 1)

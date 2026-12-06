@@ -374,20 +374,44 @@ inline Pose pose_kz(St s, uint32_t t, uint32_t now, float open, Anim &an) {
 }
 
 // 頭（キー色の地の絵 h）を、下の端（首の線）を軸に傾けて d の (ox, oy) に重ねる。線から離れるほど横へずれる（ずれは線の上で 0 なので体と継ぎ目が出ない）。
-// 16 ビットの生のバッファどうしなので、キー色（swap565 のまま）の画素は写さない
+// 16 ビットの生のバッファどうしなので、キー色（swap565 のまま）の画素は写さない。
+// ずれは小数のまま持ち、隣り合う 2 画素を混ぜて写す（0.5.5）。行ごとに整数へ丸めると、動くたびに行の帯が 1px ずつ別々に跳ねて、
+// 目や口が横の筋で切れてずれて見えた（聞く・身を乗り出すで目立った）。ずれが整数に近い行（1/8 未満）は従来どおりの行コピー
 inline void shear_blit(const Surf &d, const Surf &h, int ox, int oy, float leanDeg) {
   const float k = tanf(leanDeg * 3.14159265f / 180.0f);
   const uint16_t key = sw(KEY);
   for (int r = 0; r < h.h; r++) {
     int yy = oy + r;
     if (yy < 0 || yy >= d.h) continue;
-    int sh = (int)lroundf(k * (float)(h.h - r));
+    const float s = k * (float)(h.h - r);
+    const int i = (int)floorf(s);
+    int f = (int)((s - (float)i) * 8.0f + 0.5f);   // 0..8（8 分の 1 刻みの混ぜ具合）
+    int base = i;
+    if (f >= 8) {
+      base++;
+      f = 0;
+    }
     const uint16_t *src = &h.px[r * h.w];
-    for (int x = 0; x < h.w; x++) {
-      uint16_t v = src[x];
-      if (v == key) continue;
-      int xx = ox + x + sh;
-      if (xx >= 0 && xx < d.w) d.px[yy * d.w + xx] = v;
+    uint16_t *dst = &d.px[yy * d.w];
+    if (f == 0) {
+      for (int x = 0; x < h.w; x++) {
+        uint16_t v = src[x];
+        if (v == key) continue;
+        int xx = ox + x + base;
+        if (xx >= 0 && xx < d.w) dst[xx] = v;
+      }
+      continue;
+    }
+    // 出力の列 j（0..w）は、src[j-1]（重み f/8）と src[j]（重み 1-f/8）の間。base だけ右へ
+    for (int j = 0; j <= h.w; j++) {
+      uint16_t a = j > 0 ? src[j - 1] : key, b = j < h.w ? src[j] : key;   // a: 左の画素・b: 右の画素
+      uint16_t v;
+      if (a == key && b == key) continue;
+      if (a == key) v = b;
+      else if (b == key) v = a;
+      else v = sw(mix565(sw(b), sw(a), f * 32));   // f/8 が a の重み（0..256 へ換算）
+      int xx = ox + j + base;
+      if (xx >= 0 && xx < d.w) dst[xx] = v;
     }
   }
 }

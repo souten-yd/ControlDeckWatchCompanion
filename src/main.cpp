@@ -395,14 +395,30 @@ void drawCaption(const String &title, uint16_t color, const String &sub, int *su
   }
 }
 
-// 会話の相棒の画面 1 コマ。prog: 輪の進み、level: 録音の音量、open: 読み上げの口の開き
-void drawTalkScreen(rain::St s, const String &title, uint16_t color, const String &sub, float prog, float level, float open) {
+// 読み上げの字幕（0.5.4）。相棒の足元の 2 行（今の title と sub の位置。16px・白）。相棒の絵は y≈399 で切れて下が黒い帯なので、
+// 1 行目はその直下（407）・2 行目は 431。丸い画面の弦は下ほど狭いので、1 行目と 2 行目で折り返しの幅が違う（ページ内で行を入れ替えないので成り立つ）
+constexpr int SUBT_Y1 = 407, SUBT_Y2 = 431;
+int subtitleWidth1() { return capChord(SUBT_Y1, 16) - 4; }
+int subtitleWidth2() { return capChord(SUBT_Y2, 16) - 4; }
+
+void drawSubtitle(const String &l1, const String &l2) {
+  cv.setTextDatum(middle_center);
+  cv.setTextColor(C_FG);
+  cv.setFont(&fonts::lgfxJapanGothicP_16);
+  cv.drawString(fitLine(l1, capChord(SUBT_Y1, 16)), CX, SUBT_Y1);
+  if (l2.length()) cv.drawString(fitLine(l2, capChord(SUBT_Y2, 16)), CX, SUBT_Y2);
+}
+
+// 会話の相棒の画面 1 コマ。prog: 輪の進み、level: 録音の音量、open: 読み上げの口の開き。
+// subtitle が真なら足元は字幕（title = 1 行目・sub = 2 行目）
+void drawTalkScreen(rain::St s, const String &title, uint16_t color, const String &sub, float prog, float level, float open, bool subtitle = false) {
   uint32_t t0 = millis();
   cv.fillSprite(C_BG);
   drawRing(s, prog, t0);
   rain::drawBig(cv, s, t0, open);
   drawMarks(s, level, t0);
-  drawCaption(title, color, sub);
+  if (subtitle) drawSubtitle(title, sub);
+  else drawCaption(title, color, sub);
   present();
   frameDone(t0);
 }
@@ -1400,23 +1416,107 @@ size_t record(int16_t *buf, Held held) {
   return idx;
 }
 
-// 区切りを 1 つ取る関数（番号 → PCM。総数が分かれば total に入れる。失敗は nullptr と err）
-using ChunkFetch = std::function<int16_t *(int, size_t &, uint32_t &, int &, String &)>;
+// 区切りを 1 つ取る関数（番号 → PCM・字幕の文字。総数が分かれば total に入れる。失敗は nullptr と err。古いサーバーは字幕が空）
+using ChunkFetch = std::function<int16_t *(int, size_t &, uint32_t &, int &, String &, String &)>;
+
+// 字幕。区切りの文字を、今の字体で幅に収まる行へ折り返す（UTF-8 の字ごと。句読点・閉じ括弧は行の頭に来ない）。
+// 2 行 1 組を「ページ」とし、pageEnd[k] はページ k の終わりまでの文字数（再生の進みで行を送るための目盛り）
+struct Subtitle {
+  std::vector<String> lines;
+  std::vector<int> pageEnd;
+  int total = 0;
+  int pages() const { return (int)pageEnd.size(); }
+  // 再生の進み（0〜1）で出すページ。文字数に比例して送る（長い行・短い行で速さがずれない）
+  int pageAt(float prog) const {
+    if (pageEnd.empty()) return 0;
+    int at = (int)(constrain(prog, 0.0f, 0.999f) * total);
+    for (int k = 0; k < pages(); k++)
+      if (at < pageEnd[k]) return k;
+    return pages() - 1;
+  }
+  const String &line(int page, int n) const {
+    static const String none;
+    int i = page * 2 + n;
+    return i < (int)lines.size() ? lines[i] : none;
+  }
+};
+
+
+void buildSubtitle(Subtitle &sub, const String &text, int maxW1, int maxW2) {   // 偶数行は maxW1・奇数行は maxW2
+  sub.lines.clear();
+  sub.pageEnd.clear();
+  sub.total = 0;
+  String t = text;
+  t.replace("\n", " ");
+  String cur;
+  int curW = 0, chars = 0;
+  std::vector<int> lineChars;
+  size_t i = 0;
+  while (i < t.length()) {
+    int n = min((int)utf8Len((uint8_t)t[i]), (int)(t.length() - i));
+    String ch = t.substring(i, i + n);
+    i += n;
+    int w = cv.textWidth(ch);
+    bool hang = ch == "、" || ch == "。" || ch == "，" || ch == "．" || ch == "！" || ch == "？" || ch == "」" || ch == "』" || ch == "）" || ch == "," || ch == "." || ch == "!" || ch == "?" || ch == ")";
+    if (curW + w > (sub.lines.size() % 2 ? maxW2 : maxW1) && cur.length() && !hang) {
+      sub.lines.push_back(cur);
+      lineChars.push_back(chars);
+      cur = "";
+      curW = 0;
+      chars = 0;
+    }
+    if (!cur.length() && ch == " ") continue;   // 行の頭の空白は捨てる
+    cur += ch;
+    curW += w;
+    chars++;
+  }
+  if (cur.length()) {
+    sub.lines.push_back(cur);
+    lineChars.push_back(chars);
+  }
+  int run = 0;
+  for (size_t k = 0; k < lineChars.size(); k++) {
+    run += lineChars[k];
+    if (k % 2 == 1 || k + 1 == lineChars.size()) sub.pageEnd.push_back(run);
+  }
+  sub.total = run;
+}
+
+// 相棒なしの読み上げの字幕画面（今の表示に文字を出す）。2 行・24px
+void drawPlainSubtitle(const char *title, const String &l1, const String &l2) {
+  cv.fillSprite(C_BG);
+  rim(M5.Power.getBatteryLevel() / 100.0f);
+  cv.setTextDatum(middle_center);
+  cv.setFont(&fonts::lgfxJapanGothicP_20);
+  cv.setTextColor(C_ACCENT);
+  cv.drawString(title, CX, CY - 64);
+  cv.setFont(&fonts::lgfxJapanGothicP_24);
+  cv.setTextColor(C_FG);
+  cv.drawString(fitLine(l1, capChord(CY - 14, 24)), CX, CY - 14);
+  if (l2.length()) cv.drawString(fitLine(l2, capChord(CY + 22, 24)), CX, CY + 22);
+  present();
+}
 
 // 読み上げ。次の区切りを取りながら鳴らす。ボタン B・タップで止める。A を押したら話し直す（talkRequestedByButton）
-// caption があり会話の画面が相棒なら、相棒が声の大きさに合わせて口を動かす。区切りの取得は別のタスクで行い、待つあいだも絵と入力を回す
-void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption = nullptr) {
-  const bool rainUi = caption && rainTalk();
+// showUi（会話・ニュース）なら、画面が相棒のとき相棒が声の大きさに合わせて口を動かし、足元に今鳴らしている区切りの字幕を出す
+// （サーバーが X-Chunk-Text を付けたとき。2 行に収まらなければ再生の進みで行を送る。付けない古いサーバーは、会話は返事の全文 caption の
+// 1 行目・ニュースは「読み上げ中」だけ）。相棒でない画面は、ニュースだけ今の表示に字幕を出す（会話は返事の全文が画面にある）。
+// 区切りの取得は別のタスクで行い、待つあいだも絵と入力を回す
+void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption = nullptr, bool showUi = false) {
+  const bool rainUi = showUi && rainTalk();
+  const bool plainUi = showUi && !rainUi && !caption;   // 相棒なしのニュース
   M5.Speaker.begin();
   M5.Speaker.setVolume(cfg.volume);
   int16_t *cur = nullptr;
   size_t curN = 0;
-  String err;
+  String err, curText, nextText;
   bool stop = false;
   const int16_t *shown = nullptr;   // 口パクが見ている区切り（鳴らしている最中だけ）
   size_t shownN = 0;
   uint32_t playAt = 0, lastFrame = 0;
   int doneChunks = 0;
+  Subtitle sub;           // 鳴らしている区切りの字幕
+  int plainPage = -1;     // 相棒なしの画面に出したページ
   dg.playChunksOk = 0;
   dg.playChunksTotal = total;
   dg.playOk = 1;
@@ -1428,15 +1528,27 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
       stop = true;
     }
     if (M5.BtnB.wasPressed() || M5.Touch.getDetail().wasClicked()) stop = true;
-    if (rainUi && millis() - lastFrame >= 66) {
+    if ((rainUi || plainUi) && millis() - lastFrame >= 66) {
       lastFrame = millis();
-      float open = 0;
+      float open = 0, frac = 0;
       if (shown) {
         uint32_t el = millis() - playAt;
         open = rain::openness(shown, shownN, rate, el > 70 ? el - 70 : 0);   // 出力の遅れぶん少し前を見る
+        frac = rate && shownN ? (float)el / (shownN * 1000.0f / rate) : 0;      // この区切りの再生の進み
       }
-      float prog = total > 0 ? (float)doneChunks / total : 0;
-      drawTalkScreen(shown ? rain::St::Speak : rain::St::Happy, shown ? *caption : String("答えが来ました"), C_FG, shown ? String() : String("読み上げの用意中"), prog, 0, open);
+      int page = shown && sub.pages() ? sub.pageAt(frac) : 0;
+      if (rainUi) {
+        float prog = total > 0 ? (float)doneChunks / total : 0;
+        if (shown && sub.pages())
+          drawTalkScreen(rain::St::Speak, sub.line(page, 0), C_FG, sub.line(page, 1), prog, 0, open, true);
+        else if (caption)
+          drawTalkScreen(shown ? rain::St::Speak : rain::St::Happy, shown ? *caption : String("答えが来ました"), C_FG, shown ? String() : String("読み上げの用意中"), prog, 0, open);
+        else
+          drawTalkScreen(shown ? rain::St::Speak : rain::St::Happy, shown ? String("読み上げ中") : String("読み上げます"), C_FG, shown ? String() : String("要約を合成しています"), prog, 0, open);
+      } else if (shown && sub.pages() && page != plainPage) {
+        plainPage = page;
+        drawPlainSubtitle("読み上げ中", sub.line(page, 0), sub.line(page, 1));
+      }
     } else {
       delay(rainUi ? 3 : 5);
     }
@@ -1445,7 +1557,22 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     if (rainUi) runBg(fn, pump);
     else fn();
   };
-  bg([&] { cur = fetch(0, curN, rate, total, err); });
+  // 区切りの字幕を折り返す（鳴らし始めてすぐ。主のタスクだけが画面の字体を触る）
+  auto layout = [&](const String &text) {
+    sub.lines.clear();
+    sub.pageEnd.clear();
+    sub.total = 0;
+    plainPage = -1;
+    if (!(rainUi || plainUi) || !text.length()) return;
+    if (rainUi) {
+      cv.setFont(&fonts::lgfxJapanGothicP_16);
+      buildSubtitle(sub, text, subtitleWidth1(), subtitleWidth2());
+    } else {
+      cv.setFont(&fonts::lgfxJapanGothicP_24);
+      buildSubtitle(sub, text, capChord(CY - 14, 24) - 8, capChord(CY + 22, 24) - 8);
+    }
+  };
+  bg([&] { cur = fetch(0, curN, rate, total, err, curText); });
   dg.playChunksTotal = total;
   if (!cur) {
     dg.playOk = 0;
@@ -1456,12 +1583,14 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     shown = cur;
     shownN = curN;
     playAt = millis();
+    layout(curText);
     doneChunks = i;
     int16_t *next = nullptr;
     size_t nextN = 0;
+    nextText = "";
     dg.playChunksOk++;
     if (i + 1 < total) {
-      bg([&] { next = fetch(i + 1, nextN, rate, total, err); });
+      bg([&] { next = fetch(i + 1, nextN, rate, total, err, nextText); });
       if (!next) {
         dg.playOk = 0;   // 次の区切りを取れず途切れる
         logErr("読み上げが途切れました: " + err);
@@ -1474,13 +1603,14 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     free(cur);
     cur = next;
     curN = nextN;
+    curText = nextText;
   }
   if (cur) free(cur);
   M5.Speaker.end();
 }
 
 void speak(const net::Reply &r) {
-  speakWith([&r](int i, size_t &n, uint32_t &rate, int &, String &err) { return net::speechChunk(cfg, r.turn, i, n, rate, err); }, r.chunks, r.rate, &r.text);
+  speakWith([&r](int i, size_t &n, uint32_t &rate, int &, String &err, String &text) { return net::speechChunk(cfg, r.turn, i, n, rate, text, err); }, r.chunks, r.rate, &r.text, true);
 }
 
 // 返事（話した・承認の答え・裏の結果。どれも同じ形）を受けたあとの共通の流れ。承認が要るなら「はい／いいえ」の画面
@@ -1640,7 +1770,7 @@ void speakNews() {
     showError("Wi-Fi につながりません");
     return;
   }
-  speakWith([id](int i, size_t &n, uint32_t &rate, int &total, String &err) { return net::newsSpeech(cfg, id, i, n, rate, total, err); }, 0, net::SPEECH_RATE_DEFAULT);
+  speakWith([id](int i, size_t &n, uint32_t &rate, int &total, String &err, String &text) { return net::newsSpeech(cfg, id, i, n, rate, total, text, err); }, 0, net::SPEECH_RATE_DEFAULT, nullptr, true);
   lastActive = millis();
 }
 
@@ -1892,7 +2022,7 @@ void tryVoice(int idx) {
     return;
   }
   net::VoiceChoice v = voices[idx];
-  speakWith([&v](int, size_t &n, uint32_t &rate, int &, String &err) { return net::voiceSample(cfg, v.id, n, rate, err); }, 1, net::SPEECH_RATE_DEFAULT);
+  speakWith([&v](int, size_t &n, uint32_t &rate, int &, String &err, String &) { return net::voiceSample(cfg, v.id, n, rate, err); }, 1, net::SPEECH_RATE_DEFAULT);
   lastNetUse = millis();
   confirmAction = 2;
   menuView = MenuView::Confirm;

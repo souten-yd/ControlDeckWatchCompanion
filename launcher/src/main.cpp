@@ -681,7 +681,7 @@ void runPortal() {
     M5.update();
     portal::loop();
     auto t = M5.Touch.getDetail();
-    if (M5.BtnB.wasClicked() || (t.wasClicked() && t.y >= 360)) break;
+    if (M5.BtnB.wasClicked() || (t.wasReleased() && t.y >= 340)) break;
     if (portal::finished()) { setNotice("保存しました"); break; }
     if (millis() - lastDraw > 800) { lastDraw = millis(); drawPortal(); }
     delay(5);
@@ -781,9 +781,19 @@ bool splashStay(int slot) {
 void setBright(uint8_t v) { M5.Display.setBrightness(v); }
 
 void handleTap(int x, int y) {
+  // 当たりはボタンの外側へ kTapSlop px まで広げ、重なり・すき間では中心までの距離（矩形からの距離）が最も近いものにする。
+  // 丸い 466px の面に指（約 8mm = 84px）で押すので、描いた四角ぴったりの判定では端や間が「効かない」（利用者 2026-12-06）
+  constexpr int kTapSlop = 18;
   int hit = B_NONE;
-  for (auto &b : btns)
-    if (b.enabled && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) { hit = b.id; break; }
+  long best = 1L << 30;
+  for (auto &b : btns) {
+    if (!b.enabled) continue;
+    int dx = x < b.x ? b.x - x : (x >= b.x + b.w ? x - (b.x + b.w - 1) : 0);
+    int dy = y < b.y ? b.y - y : (y >= b.y + b.h ? y - (b.y + b.h - 1) : 0);
+    if (dx > kTapSlop || dy > kTapSlop) continue;
+    long d = (long)dx * dx + (long)dy * dy;
+    if (d < best) { best = d; hit = b.id; }
+  }
   if (hit == B_NONE) return;
   if (hit >= B_ROW0) {
     int i = hit - B_ROW0;
@@ -876,16 +886,35 @@ void loop() {
   M5.update();
   serialPoll();
   auto t = M5.Touch.getDetail();
+  // タップは自前で判定する。M5Unified の wasClicked() は、押している間に数 px 動くと flick、少し長く押すと hold になり
+  // タップにならない（ランチャーのタッチが「効かない」原因、2026-12-06）。押した場所で当て、離したときに確定する:
+  // 押していた時間が kTapMaxMs 未満で、動きが kTapMove px 以内ならタップ。
+  constexpr uint32_t kTapMaxMs = 1200;
+  constexpr int kTapMove = 48;
+  static bool tDown = false, tWake = false;
+  static int tx0 = 0, ty0 = 0;
+  static uint32_t tT0 = 0;
+  bool tap = false;
+  if (t.wasPressed()) { tDown = true; tx0 = t.x; ty0 = t.y; tT0 = millis(); tWake = !awake; }
+  if (tDown && t.isPressed() && (abs(t.x - tx0) > kTapMove || abs(t.y - ty0) > kTapMove)) tDown = false;  // なぞり
+  if (tDown && t.wasReleased()) {
+    tDown = false;
+    tap = millis() - tT0 < kTapMaxMs && !tWake;  // 消灯から起こした指は操作にしない
+  }
   bool input = M5.BtnA.wasPressed() || M5.BtnB.wasPressed() || t.wasPressed();
   if (input) {
     lastAct = millis();
-    if (!awake || dimmed) {   // 消灯・減光からの復帰は、その入力で操作しない
+    if (!awake) {   // 消灯からの復帰は、その入力で操作しない（暗い画面で何を押したか見えないため）
       awake = true;
       dimmed = false;
       setBright(120);
       draw();
       delay(150);
       return;
+    }
+    if (dimmed) {   // 減光は明るくするだけで、その入力もそのまま操作に使う（暗いだけで画面は見えている）
+      dimmed = false;
+      setBright(120);
     }
   }
   if (awake) {
@@ -894,9 +923,9 @@ void loop() {
     else if (idle > 12000 && !dimmed) { dimmed = true; setBright(25); }
   }
   if (awake) {
-    if (t.wasClicked()) {
+    if (tap) {
       if (screen == Screen::Clock) { go(Screen::Apps); }
-      else handleTap(t.x, t.y);
+      else handleTap(tx0, ty0);
     } else if (M5.BtnA.wasClicked()) {
       if (screen == Screen::Clock) go(Screen::Apps);
       else if (screen == Screen::Apps) { page++; if (page * 4 >= (int)rows.size()) page = 0; draw(); }

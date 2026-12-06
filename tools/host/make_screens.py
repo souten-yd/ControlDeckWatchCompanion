@@ -10,6 +10,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 prev, pack, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
 KZ = Path(pack).read_bytes()[:4] == b"KZP1"
+import os
+EDGE = os.environ.get("KZ_EDGE", "")   # 比較用: "line" なら体の下の切れ目にオレンジの線（src/main.cpp の drawEdgeLine と同じ）
 GAZE = {"18-待機_左を見る": -1, "19-待機_右を見る": 1}
 out.mkdir(parents=True, exist_ok=True)
 FONT = next(p for p in ["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"] if Path(p).exists())
@@ -82,6 +84,7 @@ def fit(d, text, font, maxw):
 
 
 TITLE_Y, SUB_Y = 408, 434
+EDGE_Y, EDGE_H, EDGE_COL = 399, 3, (255, 110, 0)
 
 
 def arc(d, a0, a1, col):
@@ -98,6 +101,9 @@ def compose(row):
         im = Image.open(ppm).convert("RGB")
         ppm.unlink()
     d = ImageDraw.Draw(im)
+    if KZ and st != "plain" and "line" in EDGE:
+        half = chord(EDGE_Y, EDGE_H) // 2
+        d.rectangle((233 - half, EDGE_Y - EDGE_H // 2, 233 + half, EDGE_Y - EDGE_H // 2 + EDGE_H - 1), fill=EDGE_COL)
     arc(d, 0, 360, (33, 33, 33))
     if ring == "rec":
         arc(d, 270, 270 + 360 * 3.2 / 20, ACC)

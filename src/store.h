@@ -1,107 +1,93 @@
-// 設定の保存（NVS）。鍵（cdk_…）もここ。Wi-Fi のパスワードは利用者が機器のページで入れたものだけが入る。
+// 設定の保存（NVS）。
+// - 自分の設定（音量・明るさ・暗くなるまで・相棒・時差）は名前空間 `companion`（＝アプリの id。M5OS の決まり）に置く。
+//   0.5.x までの `cdcomp` に値があれば、初めて読むときに 1 回だけ写す（cdcomp は消さない・以後は読まない）。
+// - Wi-Fi（cdwifi）と ControlDeck の住所・鍵・名前（cdctl）は OS の持ち物。shim（launcher_env.h）で読むだけで、書かない・ログに出さない。
+//   変えるのは OS のホームの USB の登録（ControlDeck の「USB でつないで登録」）だけ。
 #pragma once
 #include <Arduino.h>
 #include <Preferences.h>
+#include "launcher_env.h"
 
 struct Settings {
-  String ssid, wifiPass;   // Wi-Fi（機器のアクセスポイントのページで利用者が入れる）
-  String url;              // ControlDeck の住所（例 http://192.168.1.10:8765）。末尾の / なし
-  String key;              // 機器専用の鍵（組み付けで受け取る）
+  String ssid, wifiPass;     // Wi-Fi（OS の cdwifi。読むだけ）
+  String ssid2, wifiPass2;   // 予備の Wi-Fi（無ければ空）
+  String url;                // ControlDeck の住所（OS の cdctl。末尾の / なし）
+  String key;                // 機器専用の鍵（OS の cdctl）
   String name = "StopWatch";
   uint8_t volume = 200;    // 0〜255
   int16_t tzMin = 540;     // 時計の時差（分）。状態の応答で更新する
-  // 設定アプリ（A+B 長押し）で変える項目（0.4.1）。既存の項目の保存の形は変えず、キーを足しただけ
   uint8_t bright = 4;      // 画面の明るさ 1〜5（30/60/100/140/200）
   uint16_t dimSec = 12;    // 操作が無くて暗くなるまでの秒
   uint16_t sleepSec = 45;  // 操作が無くて画面を消すまでの秒
-  // 相棒（0.5.0）。rain: 0 なし・1 レイン・2 kizuna（0.5.3 から。既定は kizuna）。talkView: 0 文字・1 相棒（会話の画面）
+  // 相棒。rain: 0 なし・1 レイン・2 kizuna（既定）。talkView: 0 文字・1 相棒（会話の画面）
   uint8_t rain = 2;
   uint8_t talkView = 1;
   bool ready() const { return ssid.length() && url.length() && key.length(); }
 };
 
 namespace store {
-inline Preferences &prefs() {
-  static Preferences p;
-  return p;
-}
-// Wi-Fi・ControlDeck の住所・鍵・名前・時差は、ランチャーと共有する NVS `cdwifi`（ssid / pass）・`cdctl`（url / key / name / tz）を先に読み、
-// 無い項目は 0.4.x の `cdcomp` から読む。
-// 書くとき: 単体のビルドは両方へ書く。ランチャー入り（CDC_LAUNCHER）は Wi-Fi を書かない（0.5.6）。
-//   Wi-Fi の正本はランチャーの cdwifi 1 つ。変えるのはランチャー（ControlDeck の「USB でつないで登録」の prov）だけで、
-//   アプリは読むだけ。こうすると USB の登録 1 回で全アプリの Wi-Fi が直り、アプリが起動時に読んだ古い値で上書きすることもない。
-inline void load(Settings &s) {
-  auto &p = prefs();
-  p.begin("cdcomp", true);
-  s.ssid = p.getString("ssid", "");
-  s.wifiPass = p.getString("wpass", "");
-  s.url = p.getString("url", "");
-  s.key = p.getString("key", "");
-  s.name = p.getString("name", "StopWatch");
+constexpr const char *NS = "companion";    // 自分の名前空間（＝ id）
+constexpr const char *NS_OLD = "cdcomp";   // 0.5.x まで
+
+inline void save(const Settings &s);
+
+// 自分の設定を 1 つの名前空間から読む（無い鍵は既定の値）
+inline void readOwn(Preferences &p, Settings &s, bool old) {
   s.volume = p.getUChar("vol", 200);
-  s.tzMin = p.getShort("tz", 540);
+  if (p.isKey("tz")) s.tzMin = p.getShort("tz", 540);
   s.bright = constrain(p.getUChar("bri", 4), 1, 5);
   s.dimSec = constrain(p.getUShort("dim", 12), 3, 600);
   s.sleepSec = constrain(p.getUShort("slp", 45), s.dimSec + 5, 900);
-  // 0.5.3: キー "buddy"（0 なし・1 レイン・2 kizuna）。無い（0.5.2 まで）ときは、「なし」にしていた人はそのまま、それ以外は新しい既定の kizuna
-  s.rain = p.isKey("buddy") ? constrain(p.getUChar("buddy", 2), 0, 2) : (p.getUChar("rain", 1) ? 2 : 0);
+  // 鍵 "buddy"（0 なし・1 レイン・2 kizuna）。0.5.2 までの cdcomp は "rain"（0/1）だけ: 「なし」の人はそのまま、それ以外は kizuna
+  if (p.isKey("buddy")) s.rain = constrain(p.getUChar("buddy", 2), 0, 2);
+  else if (old && p.isKey("rain")) s.rain = p.getUChar("rain", 1) ? 2 : 0;
   s.talkView = p.getUChar("tview", 1) ? 1 : 0;
-  p.end();
-  if (p.begin("cdwifi", true)) {   // 共通の側に値があれば、そちらを使う
-    String v = p.getString("ssid", "");
-    if (v.length()) {
-      s.ssid = v;
-      s.wifiPass = p.getString("pass", "");
-    }
-    p.end();
-  }
+}
+
+inline void load(Settings &s) {
+  // OS の登録（読むだけ）。時差は OS が持っていれば初めの値に使い、自分の保存があればそちらが勝つ
+  launcher::Net n = launcher::readNet();
+  s.ssid = n.ssid;
+  s.wifiPass = n.pass;
+  s.ssid2 = n.ssid2;
+  s.wifiPass2 = n.pass2;
+  s.url = n.url;
+  while (s.url.endsWith("/")) s.url.remove(s.url.length() - 1);
+  s.key = n.key;
+  Preferences p;
   if (p.begin("cdctl", true)) {
-    String v = p.getString("url", "");
-    if (v.length()) s.url = v;
-    v = p.getString("key", "");
-    if (v.length()) s.key = v;
-    v = p.getString("name", "");
+    String v = p.getString("name", "");
     if (v.length()) s.name = v;
     if (p.isKey("tz")) s.tzMin = p.getShort("tz", s.tzMin);
     p.end();
   }
+  bool have = false;
+  if (p.begin(NS, true)) {
+    have = p.isKey("vol");
+    if (have) readOwn(p, s, false);
+    p.end();
+  }
+  if (have) return;
+  bool old = false;
+  if (p.begin(NS_OLD, true)) {   // 0.5.x の設定を 1 回だけ引き継ぐ
+    old = p.isKey("vol");
+    if (old) readOwn(p, s, true);
+    p.end();
+  }
+  if (old) save(s);
 }
+
+// 書くのは自分の名前空間だけ（Wi-Fi・住所・鍵は書かない）
 inline void save(const Settings &s) {
-  auto &p = prefs();
-  p.begin("cdcomp", false);
-#ifndef CDC_LAUNCHER
-  p.putString("ssid", s.ssid);
-  p.putString("wpass", s.wifiPass);
-#endif
-  p.putString("url", s.url);
-  p.putString("key", s.key);
-  p.putString("name", s.name);
+  Preferences p;
+  if (!p.begin(NS, false)) return;
   p.putUChar("vol", s.volume);
   p.putShort("tz", s.tzMin);
   p.putUChar("bri", s.bright);
   p.putUShort("dim", s.dimSec);
   p.putUShort("slp", s.sleepSec);
-  p.putUChar("rain", s.rain ? 1 : 0);   // 0.5.2 以前へ戻したとき用
   p.putUChar("buddy", s.rain);
   p.putUChar("tview", s.talkView);
   p.end();
-#ifndef CDC_LAUNCHER
-  if (p.begin("cdwifi", false)) {
-    p.putString("ssid", s.ssid);
-    p.putString("pass", s.wifiPass);
-    p.end();
-  }
-#endif
-  if (p.begin("cdctl", false)) {
-    p.putString("url", s.url);
-    p.putString("key", s.key);
-    p.putString("name", s.name);
-    p.putShort("tz", s.tzMin);
-    p.end();
-  }
-}
-inline void clearKey(Settings &s) {
-  s.key = "";
-  save(s);
 }
 }  // namespace store

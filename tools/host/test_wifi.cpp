@@ -1,57 +1,95 @@
-// Wi-Fi の設定の持ち方と、切れた理由の言葉の試験（0.5.6）。PC で動かす:
-//   g++ -std=c++17 -Itools/host/fake -Isrc tools/host/test_wifi.cpp -o /tmp/t && /tmp/t                 （単体のビルド）
-//   g++ -std=c++17 -DCDC_LAUNCHER=1 -Itools/host/fake -Isrc tools/host/test_wifi.cpp -o /tmp/t && /tmp/t （ランチャー入り）
+// 設定の持ち方と、Wi-Fi の切れた理由の言葉の試験。PC で動かす:
+//   g++ -std=c++17 -Wall -Itools/host/fake -Isrc -Ishim tools/host/test_wifi.cpp -o /tmp/t && /tmp/t
 // 目的と根拠:
-//  1. ランチャー入りのコンパニオンは Wi-Fi（cdwifi・cdcomp の ssid/wpass）を書かない。Wi-Fi の正本はランチャーの cdwifi 1 つで、
-//     ControlDeck の USB 登録（prov）1 回で全アプリが直るようにする（2026-12-06 利用者の不具合の切り分けで決めた方針）。
-//  2. 読むときは cdwifi が cdcomp より先（USB 登録で直した値が、古い写しに負けない）。
-//  3. reason 15 を「パスワード違い」と決めつけない（同じパスワードで前日につながっていた機器で 15 が続いた）。
+//  1. Wi-Fi（cdwifi）と ControlDeck の住所・鍵（cdctl）は OS の持ち物で、アプリは読むだけ（M5BootLoader AGENTS.md 3 章 6）。
+//     何を保存しても cdwifi・cdctl・古い cdcomp へ 1 回も書かないこと。
+//  2. 自分の設定は名前空間 `companion`（＝ id。3 章 5）。0.5.x の `cdcomp` の値は 1 回だけ引き継ぎ、Wi-Fi・鍵は写さない。
+//  3. 予備の Wi-Fi（ssid2）は、つながらなかったら次の試しで替える（net.h の nextWifi）。予備が無ければ替えない。
+//  4. reason 15 を「パスワード違い」と決めつけない（同じパスワードで前日につながっていた機器で 15 が続いた。2026-12-06）。
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include "store.h"
+#include "wifi_pick.h"
 #include "wifi_reason.h"
 
 static void reset() { FakeNvs::db().clear(); FakeNvs::writes().clear(); }
-
-static void readsLauncherWifiFirst() {
-  reset();
-  FakeNvs::db()["cdcomp"] = {{"ssid", "old"}, {"wpass", "oldpass"}, {"url", "http://a"}, {"key", "k1"}};
-  FakeNvs::db()["cdwifi"] = {{"ssid", "home"}, {"pass", "newpass"}};
-  Settings s;
-  store::load(s);
-  assert(s.ssid == "home" && s.wifiPass == "newpass");
-  assert(s.url == "http://a" && s.key == "k1");   // cdctl が無ければ cdcomp
+static int writesTo(const char *ns) {
+  int n = 0;
+  for (auto &kv : FakeNvs::writes())
+    if (kv.first.rfind(std::string(ns) + "/", 0) == 0) n += kv.second;
+  return n;
 }
 
-static void saveDoesNotTouchWifiUnderLauncher() {
+static void readsOsRegistration() {
   reset();
-  FakeNvs::db()["cdwifi"] = {{"ssid", "home"}, {"pass", "newpass"}};
+  FakeNvs::db()["cdcomp"] = {{"ssid", "old"}, {"wpass", "oldpass"}, {"url", "http://old"}, {"key", "k0"}};
+  FakeNvs::db()["cdwifi"] = {{"ssid", "home"}, {"pass", "newpass"}, {"ssid2", "away"}, {"pass2", "p2"}};
+  FakeNvs::db()["cdctl"] = {{"url", "http://a/"}, {"key", "k1"}, {"name", "腕"}};
   Settings s;
   store::load(s);
-  s.wifiPass = "stale";   // アプリが古い値を持っていても
+  assert(s.ssid == "home" && s.wifiPass == "newpass" && s.ssid2 == "away" && s.wifiPass2 == "p2");
+  assert(s.url == "http://a" && s.key == "k1" && s.name == "腕");   // 末尾の / は落とす
+  assert(s.ready());
+}
+
+static void notRegisteredIsNotReady() {
+  reset();
+  FakeNvs::db()["cdcomp"] = {{"ssid", "old"}, {"wpass", "oldpass"}, {"url", "http://old"}, {"key", "k0"}, {"vol", "90"}};
+  Settings s;
+  store::load(s);
+  assert(!s.ready());            // 古い cdcomp の Wi-Fi・鍵は使わない（OS の登録だけが正本）
+  assert(s.volume == 90);        // 設定は引き継ぐ
+}
+
+static void neverWritesOsNamespaces() {
+  reset();
+  FakeNvs::db()["cdwifi"] = {{"ssid", "home"}, {"pass", "newpass"}};
+  FakeNvs::db()["cdctl"] = {{"url", "http://a"}, {"key", "k"}, {"tz", "0"}};
+  Settings s;
+  store::load(s);
+  s.wifiPass = "stale";
+  s.key = "";
   s.volume = 10;
+  s.tzMin = 540;
   store::save(s);
-#ifdef CDC_LAUNCHER
-  assert(FakeNvs::db()["cdwifi"]["pass"] == "newpass");
-  assert(FakeNvs::writes().count("cdwifi/ssid") == 0 && FakeNvs::writes().count("cdwifi/pass") == 0);
-  assert(FakeNvs::writes().count("cdcomp/ssid") == 0 && FakeNvs::writes().count("cdcomp/wpass") == 0);
-  assert(FakeNvs::db()["cdcomp"]["vol"] == "10");   // ほかの設定は今までどおり保存する
-#else
-  assert(FakeNvs::db()["cdwifi"]["pass"] == "stale");   // 単体のビルドは自分が Wi-Fi の持ち主
-  assert(FakeNvs::db()["cdcomp"]["wpass"] == "stale");
-#endif
+  assert(writesTo("cdwifi") == 0 && writesTo("cdctl") == 0 && writesTo("cdcomp") == 0);
+  assert(FakeNvs::db()["cdwifi"]["pass"] == "newpass" && FakeNvs::db()["cdctl"]["key"] == "k");
+  assert(FakeNvs::db()["companion"]["vol"] == "10");
+  assert(FakeNvs::db()["companion"].count("ssid") == 0 && FakeNvs::db()["companion"].count("key") == 0);
+  Settings t;
+  store::load(t);
+  assert(t.volume == 10 && t.tzMin == 540);   // 時差は自分の保存が OS の値に勝つ
 }
 
-static void clearKeyKeepsWifi() {
+static void migratesOldSettingsOnce() {
   reset();
-  FakeNvs::db()["cdwifi"] = {{"ssid", "home"}, {"pass", "p"}};
-  FakeNvs::db()["cdctl"] = {{"url", "http://a"}, {"key", "k"}};
+  FakeNvs::db()["cdcomp"] = {{"vol", "140"}, {"bri", "2"}, {"dim", "30"}, {"slp", "63"}, {"rain", "0"}, {"tview", "0"}, {"tz", "-300"}, {"key", "k0"}};
   Settings s;
   store::load(s);
-  store::clearKey(s);   // 登録（鍵）を消しても Wi-Fi は残る
-  assert(FakeNvs::db()["cdwifi"]["ssid"] == "home" && FakeNvs::db()["cdwifi"]["pass"] == "p");
-  assert(FakeNvs::db()["cdctl"]["key"] == "");
+  assert(s.volume == 140 && s.bright == 2 && s.dimSec == 30 && s.sleepSec == 63 && s.rain == 0 && s.talkView == 0 && s.tzMin == -300);
+  auto &n = FakeNvs::db()["companion"];
+  assert(n["vol"] == "140" && n["buddy"] == "0" && n.count("key") == 0 && n.count("rain") == 0);
+  FakeNvs::db()["cdcomp"]["vol"] = "40";   // 写した後は古い方を見ない
+  Settings t;
+  store::load(t);
+  assert(t.volume == 140);
+  assert(writesTo("cdcomp") == 0);
+}
+
+static void defaultsWhenEmpty() {
+  reset();
+  Settings s;
+  store::load(s);
+  assert(s.volume == 200 && s.bright == 4 && s.rain == 2 && s.talkView == 1 && s.tzMin == 540 && !s.ready());
+  assert(writesTo("companion") == 0);   // 読んだだけでは書かない
+}
+
+static void wifiPick() {
+  using wifipick::next;
+  assert(next(false, 0) == 0);   // 予備が無ければ替えない
+  assert(next(true, 0) == 1 && next(true, 1) == 0);
+  assert(next(false, 1) == 0);   // 予備が消えたらプライマリへ戻す
 }
 
 static void reasonWords() {
@@ -70,14 +108,13 @@ static void reasonWords() {
 }
 
 int main() {
-  readsLauncherWifiFirst();
-  saveDoesNotTouchWifiUnderLauncher();
-  clearKeyKeepsWifi();
+  readsOsRegistration();
+  notRegisteredIsNotReady();
+  neverWritesOsNamespaces();
+  migratesOldSettingsOnce();
+  defaultsWhenEmpty();
+  wifiPick();
   reasonWords();
-#ifdef CDC_LAUNCHER
-  puts("ok (launcher)");
-#else
-  puts("ok (standalone)");
-#endif
+  puts("ok");
   return 0;
 }

@@ -1,4 +1,6 @@
 #include "rain.h"
+#include <esp_heap_caps.h>
+#include <new>
 
 extern const uint8_t rain_pack_start[] asm("_binary_assets_companions_rain_rain_pack_start");
 extern const uint8_t rain_pack_end[] asm("_binary_assets_companions_rain_rain_pack_end");
@@ -17,7 +19,11 @@ struct Buddy {
   St curState = St::Idle;
   uint32_t stateAt = 0;
 };
-Buddy B[2];
+// 2 人ぶん（6.2KB）は begin() で PSRAM に取る。静的な配列にしない理由:
+//  - 大きな静的な配列を置かない（M5BootLoader AGENTS.md 3 章 2）。
+//  - 静的な配列の初期化（構築子を順に呼ぶ輪）を、コンパイラが「配列の途中を指す番地」で回し、輪の終わりの番地が .bss の外（_end+0x900）になった。
+//    M5OS の ELF の読み手は、読み込んだ節の外を指す再配置（R_XTENSA_RELATIVE）を直せず、起動の前に止まる（0.6.0 の実機: Can't map relative address 0x18386c）。
+Buddy *B = nullptr;
 int cur = 1;   // 描く相棒（0 レイン・1 kizuna）
 constexpr int TOP = 40;   // O の上端の画面 y
 
@@ -37,10 +43,18 @@ bool load(Buddy &b, const uint8_t *s, const uint8_t *e) {
 }
 }  // namespace
 
-int originX() { return (466 - B[cur].pk.ow) / 2; }
+int originX() { return B ? (466 - B[cur].pk.ow) / 2 : 0; }
 int originY() { return TOP; }
 
 bool begin() {
+  if (!B) {
+    void *m = heap_caps_malloc(sizeof(Buddy) * 2, MALLOC_CAP_SPIRAM);
+    if (!m) m = malloc(sizeof(Buddy) * 2);
+    if (!m) return false;
+    B = (Buddy *)m;
+    new (&B[0]) Buddy();
+    new (&B[1]) Buddy();
+  }
   bool r = load(B[0], rain_pack_start, rain_pack_end);
   bool k = load(B[1], kizuna_pack_start, kizuna_pack_end);
   return r || k;
@@ -50,9 +64,9 @@ void select(int which) {   // 1 レイン・2 kizuna（設定の値）。それ�
   cur = which == 1 ? 0 : 1;
 }
 
-bool ready() { return B[cur].ok; }
+bool ready() { return B && B[cur].ok; }
 
-bool eyesClosed(uint32_t now) { return B[cur].an.blinking(now); }
+bool eyesClosed(uint32_t now) { return B && B[cur].an.blinking(now); }
 
 float openness(const int16_t *pcm, size_t n, uint32_t rate, uint32_t posMs) {
   size_t pos = (size_t)((uint64_t)posMs * rate / 1000);
@@ -60,6 +74,7 @@ float openness(const int16_t *pcm, size_t n, uint32_t rate, uint32_t posMs) {
 }
 
 void drawBig(M5Canvas &dst, St s, uint32_t now, float open) {
+  if (!B) return;
   Buddy &b = B[cur];
   if (!b.ok) return;
   if (s != b.curState) {

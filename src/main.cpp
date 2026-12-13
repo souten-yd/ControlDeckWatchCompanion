@@ -854,7 +854,7 @@ void drawMenu() {
     cv.drawString("タップで切り替え", CX, 200);
     cv.drawString(cfg.rain ? "待ち受けに相棒が出ます" : "待ち受けは文字になります", CX, 230);
     cv.setFont(&fonts::lgfxJapanGothicP_24);
-    cv.drawString("◀ 戻る(B)", CX, 392);
+    cv.drawString("< 戻る(B)", CX, 392);
   } else if (menuView == MenuView::Models) {
     cv.drawString("使う LLM（この時計だけ）", CX, 40);
     cv.setFont(&fonts::lgfxJapanGothicP_28);
@@ -915,7 +915,7 @@ void drawMenu() {
     cv.setTextDatum(top_center);
     cv.setFont(&fonts::lgfxJapanGothicP_24);
     cv.setTextColor(C_DIM);
-    cv.drawString(menuPage == 0 ? "◀ 戻る(B)   ▼ 次" : "◀ 戻る(B)   ▲ 前", CX, 392);
+    cv.drawString(menuPage == 0 ? "< 戻る(B)   ▼ 次" : "< 戻る(B)   ▲ 前", CX, 392);
   }
   present();
 }

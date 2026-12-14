@@ -1,4 +1,5 @@
 #include "rain.h"
+#include "mascot.h"
 #include <esp_heap_caps.h>
 #include <new>
 
@@ -24,7 +25,7 @@ struct Buddy {
 //  - 静的な配列の初期化（構築子を順に呼ぶ輪）を、コンパイラが「配列の途中を指す番地」で回し、輪の終わりの番地が .bss の外（_end+0x900）になった。
 //    M5OS の ELF の読み手は、読み込んだ節の外を指す再配置（R_XTENSA_RELATIVE）を直せず、起動の前に止まる（0.6.0 の実機: Can't map relative address 0x18386c）。
 Buddy *B = nullptr;
-int cur = 1;   // 描く相棒（0 レイン・1 kizuna）
+int cur = 2;   // 描く相棒（0 レイン・1 kizuna）
 constexpr int TOP = 40;   // O の上端の画面 y
 
 raincore::Surf surfOf(M5Canvas &c) { return {(uint16_t *)c.getBuffer(), (int)c.width(), (int)c.height()}; }
@@ -43,30 +44,29 @@ bool load(Buddy &b, const uint8_t *s, const uint8_t *e) {
 }
 }  // namespace
 
-int originX() { return B ? (466 - B[cur].pk.ow) / 2 : 0; }
+int originX() { return cur == 2 ? 78 : B ? (466 - B[cur].pk.ow) / 2 : 0; }
 int originY() { return TOP; }
 
-bool begin() {
+bool begin() { return true; }  // Komugi needs no sprite pack or extra allocation.
+
+void select(int which) {
+  cur = which == 3 ? 2 : which == 1 ? 0 : 1;
+  if (cur == 2 || which == 0) return;
   if (!B) {
     void *m = heap_caps_malloc(sizeof(Buddy) * 2, MALLOC_CAP_SPIRAM);
     if (!m) m = malloc(sizeof(Buddy) * 2);
-    if (!m) return false;
+    if (!m) return;
     B = (Buddy *)m;
     new (&B[0]) Buddy();
     new (&B[1]) Buddy();
   }
-  bool r = load(B[0], rain_pack_start, rain_pack_end);
-  bool k = load(B[1], kizuna_pack_start, kizuna_pack_end);
-  return r || k;
+  if (cur == 0) load(B[0], rain_pack_start, rain_pack_end);
+  else load(B[1], kizuna_pack_start, kizuna_pack_end);
 }
 
-void select(int which) {   // 1 レイン・2 kizuna（設定の値）。それ以外は無し（ready が false）
-  cur = which == 1 ? 0 : 1;
-}
+bool ready() { return cur == 2 || (B && B[cur].ok); }
 
-bool ready() { return B && B[cur].ok; }
-
-bool eyesClosed(uint32_t now) { return B && B[cur].an.blinking(now); }
+bool eyesClosed(uint32_t now) { return cur == 2 ? now % 4600 < 130 : B && B[cur].an.blinking(now); }
 
 float openness(const int16_t *pcm, size_t n, uint32_t rate, uint32_t posMs) {
   size_t pos = (size_t)((uint64_t)posMs * rate / 1000);
@@ -74,6 +74,10 @@ float openness(const int16_t *pcm, size_t n, uint32_t rate, uint32_t posMs) {
 }
 
 void drawBig(M5Canvas &dst, St s, uint32_t now, float open) {
+  if (cur == 2) {
+    mascot::draw(dst, dst.width(), dst.height(), s, now, open, eyesClosed(now));
+    return;
+  }
   if (!B) return;
   Buddy &b = B[cur];
   if (!b.ok) return;

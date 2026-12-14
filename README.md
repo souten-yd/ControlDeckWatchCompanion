@@ -1,15 +1,16 @@
 # ControlDeck Watch Companion
 
-M5Stack StopWatch（ESP32-S3・丸い 466×466 の AMOLED・タッチ・A/B ボタン・振動・マイクとスピーカー）を、ControlDeck の AI アシスタントの持ち歩き用の端末にするファームウェア。
+M5Stack StopWatch（466×466、A/B ボタンと振動）と M5Stack CoreS3（320×240、タッチと電源ボタン）を、ControlDeck の AI アシスタントの持ち歩き用の端末にするファームウェア。
 
 ControlDeck 本体（サーバー側の口 `/api/v1/companion/device/*`）は [souten-yd/ControlDeck](https://github.com/souten-yd/ControlDeck) の `backend/app/companion/`。このリポジトリは機器の側だけを持つ（2026-12-05 に ControlDeck の `devices/m5-stopwatch` から履歴ごと移した）。
 
 ## できること
 
-- 押して話す（A・長押し）→ ControlDeck の AI アシスタントが答えて読み上げる。アシスタントと同じ道具（Web 検索・ナレッジ・Noesis など）を使う。承認の要る操作は「はい／いいえ」で確かめる
+- 押して話す（StopWatch の A、または画面の長押し）→ ControlDeck の AI アシスタントが答えて読み上げる。アシスタントと同じ道具（Web 検索・ナレッジ・Noesis など）を使う。承認の要る操作は「はい／いいえ」で確かめる
+- 設定の先頭にある **会話モードを始める** は、話し出しと短い無音を機器側で検出して、返事と読み上げの後にまた聞きます。字幕は出さず、相棒の動きで聞く・考える・話すを表示します。マイクを開いている間だけ画面上部にマイク印が出ます。下の停止ボタン、StopWatch の B、CoreS3 の電源短押し、または約30秒話さないと終了します。承認が必要な場合は通常の確認画面へ戻ります。停止より前に送信した処理はサーバー側で完了する場合があります。
 - 長い仕事は「受け付けました」で返し、終わったら振動と「結果があります」で知らせる
 - ニュース（待ち受けで左スワイプ）・知識の地図（右スワイプ）。Noesis から ControlDeck 経由で読む
-- 設定（A+B を 0.8 秒押し続ける）: 見た目・情報・明るさ・音量・暗くなるまで・使う LLM・読み上げの声と速さ・診断・画面の写し・登録のしかた・ホームへ戻る
+- 設定（StopWatch は A+B を 0.8 秒、CoreS3 は電源の短押し）: 見た目・情報・明るさ・音量・暗くなるまで・使う LLM・読み上げの声と速さ・診断・画面の写し・登録のしかた・ホームへ戻る
 - 診断（電池・Wi-Fi・メモリ・失敗の記録）を ControlDeck へ送る。画面の写しも送れる
 
 ## 動かし方（M5OS の ELF アプリ）
@@ -24,14 +25,18 @@ ControlDeck 本体（サーバー側の口 `/api/v1/companion/device/*`）は [s
 ```sh
 # ELF（機器へ入れる物）。M5BootLoader の checkout で。OS のライブラリに無い記号があれば止まる
 tools/build_apps.sh companion <この checkout> stopwatch <出力先>
-tools/sdctl.py --port <口> push-elf companion <出力先>/companion-stopwatch.elf --name コンパニオン --version 0.6.0 --no-save-sync
+tools/build_apps.sh companion <この checkout> cores3 <出力先>
+# 配置は M5BootLoader AGENTS.md 2章を確認した上で、機器と同じ機種の ELF を選ぶ。
+# StopWatch: 本体 FAT、CoreS3: SD 優先。既存設定とアプリは上書きしない。
 
 # 本体の版（同じソースのふつうの像。溢れとビルドの確認用。`pio run -t upload` はしない）
-pio run -e m5-stopwatch-launcher
+pio run -e m5-stopwatch-launcher -e m5-cores3-launcher
 
 # PC の試験（設定の持ち方・Wi-Fi の理由の言葉）
 g++ -std=c++17 -Wall -Itools/host/fake -Isrc -Ishim tools/host/test_wifi.cpp -o /tmp/t && /tmp/t
 ```
+
+CoreS3 は共通画面を縦横比そのままで中央へ縮小します（描画とタッチで同じ座標変換を使用）。振動は StopWatch のみです。発話中のノイズ検出は端末内で動き、無音の待機データは送信しません。読み上げは ControlDeck 側が選んだ TTS の出力を生 PCM（モノラル 24 kHz）で受けるため、対応する ControlDeck では彩りCPUも同じ操作で使えます。
 
 版は `platformio.ini` の `FW_VERSION`。shim（`shim/`）の正本は M5BootLoader の `shim/` で、まるごと写す（ここでは直さない）。試しの命令（USB シリアル）は `docs/design.md` 18.6。
 

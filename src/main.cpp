@@ -1,3 +1,4 @@
+#include <algorithm>
 // ControlDeck コンパニオン（M5Stack StopWatch / C152）。
 // 待ち受け（時刻・要対応）→ 押して話す → 返事の表示と読み上げ。設計: docs/design.md
 // M5OS の ELF アプリとして動く（入口は M5BootLoader の apps/companion/entry.cpp が setup/loop を呼ぶ）。本体の版（env m5-stopwatch-launcher）も同じソース。
@@ -14,14 +15,17 @@
 #include <vector>
 #include "net.h"
 #include "rain.h"
+#include "mascot.h"
 // shim（正本は M5BootLoader の shim/。まるごと写した物で、ここでは直さない）
 #include "launcher_shim.h"    // 名乗り・戻る
+#include "Board.h"
+#include "ConversationVad.h"
 #include "launcher_keys.h"    // 設定を開く物理ボタン（A+B の長押し）・USB から押す仮想のボタンとタップ
 #include "launcher_touch.h"   // OS が保存したタッチの補正
 #include "store.h"
 
 namespace {
-constexpr int W = 466, CX = 233, CY = 233;
+constexpr int W = board::logicalSize, CX = W / 2, CY = W / 2;
 constexpr int ROWS = 7, ROW_H = 40, ROW_Y0 = 84;
 constexpr int MAX_MSGS = 8;
 constexpr uint32_t MIC_RATE = 16000;
@@ -33,6 +37,8 @@ enum class Mode { Idle, Reader, Setup, News, Map, MapList, Approve, Menu };
 
 Settings cfg;
 M5Canvas cv(&M5.Display);
+board::Viewport viewport = board::fit(W, W);
+bool touchInViewport = false;
 Mode mode = Mode::Idle;
 net::Status st;
 struct Msg { String role, text; };
@@ -43,6 +49,10 @@ bool historyLoaded = false, screenOn = true, dimmed = false;
 uint32_t lastActive = 0, lastStatusAt = 0, lastNetUse = 0, lastDraw = 0;
 int connState = 0;  // 0 未確認 1 良好 2 失敗 3 鍵が無効
 bool talkRequestedByButton = false;
+bool conversationActive = false;
+bool conversationRunning = false;  // keep the text-free rendering until an in-flight request returns
+void drawConversation(rain::St s, bool micOpen, float mouth, float level);
+bool conversationStop();
 bool talkCancelled = false;   // 録音の途中で A+B（設定を開く操作）になった: 送らずにやめる
 
 // ---- Noesis のニュースと知識の地図（0.4.0）
@@ -70,7 +80,7 @@ MenuView menuView = MenuView::List;
 int menuPage = 0;
 String infoRows[7];
 // 設定の項目（上から）。Wi-Fi・登録・更新は OS の仕事なので、ここには案内と「ホームへ戻る」だけを置く
-enum MenuItem { MI_LOOK, MI_INFO, MI_BRIGHT, MI_VOLUME, MI_DIM, MI_LLM, MI_VOICE, MI_SPEED, MI_DIAG, MI_SHOT, MI_GUIDE, MI_HOME, MENU_ITEMS };
+enum MenuItem { MI_CONVERSATION, MI_LOOK, MI_INFO, MI_BRIGHT, MI_VOLUME, MI_DIM, MI_LLM, MI_VOICE, MI_SPEED, MI_DIAG, MI_SHOT, MI_GUIDE, MI_HOME, MENU_ITEMS };
 constexpr int MENU_ROWS = 6;
 // 使う LLM（0.4.3）。一覧は設定アプリで開いたときだけ取る
 constexpr int MAX_LLM = 18;
@@ -274,11 +284,20 @@ m5::touch_detail_t touchNow() {
     return v;
   }
   m5::touch_detail_t t = M5.Touch.getDetail();
-  x = t.x;
-  y = t.y;
-  launcher::touchFix(x, y);
-  t.x = x;
-  t.y = y;
+  auto logical = [](int sx, int sy, int16_t &lx, int16_t &ly) {
+    launcher::touchFix(sx, sy);
+    const bool inside = viewport.contains(sx, sy);
+    lx = constrain(viewport.logicalX(sx), 0, W - 1);
+    ly = constrain(viewport.logicalY(sy), 0, W - 1);
+    return inside;
+  };
+  const bool inside = logical(t.x, t.y, t.x, t.y);
+  logical(t.prev_x, t.prev_y, t.prev_x, t.prev_y);
+  logical(t.base_x, t.base_y, t.base_x, t.base_y);
+  // Entering the black side bars must not synthesize a tap/hold on the canvas.
+  if (t.wasPressed()) touchInViewport = inside;
+  if (!touchInViewport || (!inside && !t.isPressed())) t.state = m5::touch_state_t::none;
+  if (!t.isPressed()) touchInViewport = false;
   return t;
 }
 
@@ -286,7 +305,9 @@ uint32_t lastPushMs = 0;
 void present() {
   uint32_t t0 = millis();
   M5.Display.startWrite();
-  cv.pushSprite(0, 0);
+  if (!board::coreS3) cv.pushSprite(0, 0);
+  else cv.pushRotateZoom(viewport.left + viewport.side / 2.0f, viewport.top + viewport.side / 2.0f,
+                         0, viewport.zoom(), viewport.zoom());
   M5.Display.endWrite();
   lastPushMs = millis() - t0;
 }
@@ -345,6 +366,7 @@ void drawRing(rain::St s, float prog, uint32_t now) {
 
 // 状態の小さな飾り（「!」・汗・z・音の弧）
 void drawMarks(rain::St s, float level, uint32_t now) {
+  if (cfg.rain == 3) return; // Komugi draws its own state marks.
   using rain::St;
   if (s == St::Approve) {
     int dy = (int)(3 * sinf(now / 120.0f));
@@ -391,7 +413,10 @@ int capChord(int y, int h) {
 // 足元の言葉（1 行目は状態・2 行目は小さく補足）。丸い画面の下の弦に収まる幅に、1 行目は大きい字から順に小さくし
 // （24→20→16）、それでも入らなければ省く。subLeft には 2 行目の左端の x を返す（印を置く用）
 constexpr int CAP_TITLE_Y = 408, CAP_SUB_Y = 434;
+int captionSubY() { return cfg.rain == 3 ? 413 : CAP_SUB_Y; }
 void drawCaption(const String &title, uint16_t color, const String &sub, int *subLeft = nullptr) {
+  const int titleY = cfg.rain == 3 ? 382 : CAP_TITLE_Y;
+  const int subY = captionSubY();
   cv.setTextDatum(middle_center);
   cv.setTextColor(color);
   const lgfx::IFont *fs[3] = {&fonts::lgfxJapanGothicP_24, &fonts::lgfxJapanGothicP_20, &fonts::lgfxJapanGothicP_16};
@@ -399,16 +424,17 @@ void drawCaption(const String &title, uint16_t color, const String &sub, int *su
   int k = 0;
   for (; k < 2; k++) {
     cv.setFont(fs[k]);
-    if (cv.textWidth(title) <= capChord(CAP_TITLE_Y, hs[k])) break;
+    if (cv.textWidth(title) <= capChord(titleY, hs[k])) break;
   }
   cv.setFont(fs[k]);
-  cv.drawString(fitLine(title, capChord(CAP_TITLE_Y, hs[k])), CX, CAP_TITLE_Y);
+  cv.drawString(fitLine(title, capChord(titleY, hs[k])), CX, titleY);
   if (subLeft) *subLeft = CX;
   if (sub.length()) {
-    cv.setFont(&fonts::lgfxJapanGothicP_16);
-    cv.setTextColor(C_DIM);
-    String f = fitLine(sub, capChord(CAP_SUB_Y, 16));
-    cv.drawString(f, CX, CAP_SUB_Y);
+    const bool compact = cfg.rain == 3;
+    cv.setFont(compact ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothicP_16);
+    cv.setTextColor(compact ? C_FG : C_DIM);
+    String f = fitLine(sub, capChord(subY, compact ? 20 : 16));
+    cv.drawString(f, CX, subY);
     if (subLeft) *subLeft = CX - cv.textWidth(f) / 2;
   }
 }
@@ -440,6 +466,37 @@ void drawTalkScreen(rain::St s, const String &title, uint16_t color, const Strin
   present();
   frameDone(t0);
 }
+
+// Full-screen character conversation. Indicators remain separate from character animation.
+void drawConversation(rain::St s, bool micOpen, float mouth = 0, float level = 0) {
+  const uint32_t now = millis();
+  cv.fillSprite(C_BG);
+  const int w = cv.width(), h = cv.height();
+  const int side = min(w, h);
+  auto px = [side](int n) { return n * side / 466; };
+  const int x = w / 2;
+  cv.drawCircle(x, h / 2, px(220), 0x2104);
+  mascot::draw(cv, w, h, s, now, mouth, rain::eyesClosed(now));
+  if (micOpen) {
+    const int y = h / 2 - px(171);
+    cv.fillCircle(x, y, px(26), 0x3127);
+    cv.fillRoundRect(x - px(7), y - px(12), px(14), px(20), px(6), 0xFD0E);
+    cv.drawFastHLine(x - px(11), y + px(7), px(22), 0xFD0E);
+    cv.drawFastVLine(x, y + px(8), px(9), 0xFD0E);
+    if (s == rain::St::Rec) {
+      const int strength = constrain((int)(level * 11), 0, 11);
+      for (int sign : {-1, 1})
+        cv.fillRoundRect(x + sign * px(35) - px(3), y - px(6 + strength), px(6),
+                         px(12 + 2 * strength), px(3), 0xFD0E);
+    }
+  }
+  const int stopY = h / 2 + px(167);
+  cv.fillRoundRect(x - px(52), stopY - px(25), px(104), px(50), px(21), 0x392E);
+  cv.fillRoundRect(x - px(10), stopY - px(10), px(20), px(20), px(3), C_FG);
+  present();
+  frameDone(now);
+}
+
 
 // 一定の間、相棒の状態を見せる（エラー・承認の知らせ）。押す・タップで早く抜ける。A なら話し直す
 void companionHold(rain::St s, const String &title, uint16_t color, const String &sub, uint32_t ms) {
@@ -561,7 +618,7 @@ void drawIdleRain() {
   if (st.ok && st.jobs > 0) sub += String("  仕事 ") + st.jobs;
   int subLeft = CX;
   drawCaption(title, color, sub, &subLeft);
-  cv.fillCircle(subLeft - 11, CAP_SUB_Y, 5, connState == 1 ? C_OK : connState == 0 ? C_DIM : C_ERR);
+  cv.fillCircle(subLeft - 11, captionSubY(), 5, connState == 1 ? C_OK : connState == 0 ? C_DIM : C_ERR);
   present();
   frameDone(t0);
 }
@@ -641,7 +698,7 @@ void drawIdleText() {
   if (connState == 3) {   // 鍵が無効: 直し方は設定の「登録のしかた」
     cv.setFont(&fonts::lgfxJapanGothicP_16);
     cv.setTextColor(C_DIM);
-    cv.drawString("A+B 長押し → 登録のしかた", CX, 421);
+    cv.drawString(board::setupLabel, CX, 421);
   } else if (cfg.ready()) {
     cv.setFont(&fonts::lgfxJapanGothicP_20);
     cv.setTextColor(C_DIM);
@@ -654,7 +711,7 @@ void drawIdleText() {
     }
     cv.drawString("← ニュース　地図 →", CX, 398);   // 左右のスワイプ
     cv.setFont(&fonts::lgfxJapanGothicP_16);
-    cv.drawString("A+B 長押しで設定", CX, 421);
+    cv.drawString(board::settingsLabel, CX, 421);
   }
   present();
 }
@@ -787,6 +844,7 @@ const char *menuLabel(int i, char *buf, size_t n) {
   for (int k = 0; k < 5; k++)
     if (abs((int)cfg.volume - VOLUME_LV[k]) < abs((int)cfg.volume - VOLUME_LV[vol])) vol = k;
   switch (i) {
+    case MI_CONVERSATION: return "会話モードを始める";
     case MI_LOOK: return "見た目（相棒）";
     case MI_INFO: return "情報";
     case MI_BRIGHT: snprintf(buf, n, "明るさ  %d/5", cfg.bright); return buf;
@@ -844,7 +902,7 @@ void drawMenu() {
     cv.setFont(&fonts::lgfxJapanGothicP_28);
     cv.setTextDatum(top_left);
     cv.setTextColor(C_FG);
-    String l0 = String("相棒  ") + (cfg.rain == 2 ? "kizuna" : cfg.rain == 1 ? "レイン" : "なし");
+    String l0 = String("相棒  ") + (cfg.rain == 3 ? "こむぎ" : cfg.rain == 2 ? "kizuna" : cfg.rain == 1 ? "レイン" : "なし");
     String l1 = String("会話の画面  ") + (cfg.talkView ? "相棒" : "文字");
     cv.drawString(l0, CX - rowWidth(0) / 2, ROW_Y0);
     cv.drawString(l1, CX - rowWidth(1) / 2, ROW_Y0 + ROW_H);
@@ -1048,9 +1106,11 @@ void openMsg(int index) {
 }
 
 void buzz(int ms, int level = 160) {
-  M5.Power.setVibration(level);
-  delay(ms);
-  M5.Power.setVibration(0);
+  if (!board::coreS3) {
+    M5.Power.setVibration(level);
+    delay(ms);
+    M5.Power.setVibration(0);
+  }
 }
 
 bool ensureNet(uint32_t timeoutMs) {
@@ -1498,7 +1558,7 @@ void drawPlainSubtitle(const char *title, const String &l1, const String &l2) {
 // 1 行目・ニュースは「読み上げ中」だけ）。相棒でない画面は、ニュースだけ今の表示に字幕を出す（会話は返事の全文が画面にある）。
 // 区切りの取得は別のタスクで行い、待つあいだも絵と入力を回す
 void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption = nullptr, bool showUi = false) {
-  const bool rainUi = showUi && rainTalk();
+  const bool rainUi = (showUi && rainTalk()) || conversationRunning;
   const bool plainUi = showUi && !rainUi && !caption;   // 相棒なしのニュース
   M5.Speaker.begin();
   M5.Speaker.setVolume(cfg.volume);
@@ -1518,11 +1578,18 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
   // 入力と絵。取得を待つあいだも、鳴らしているあいだも同じ物を呼ぶ
   auto pump = [&]() {
     launcher::update();
-    if (M5.BtnA.wasPressed()) {
+    if (conversationRunning) {
+      if (!stop && conversationStop()) {
+        stop = true;
+        M5.Speaker.stop();  // Stop now, including while the next segment is being fetched.
+        drawConversation(rain::St::Idle, false, 0, 0);
+      }
+      if (stop) { delay(5); return; }
+    } else if (M5.BtnA.wasPressed()) {
       talkRequestedByButton = true;
       stop = true;
     }
-    if (M5.BtnB.wasPressed() || touchNow().wasClicked()) stop = true;
+    if (!conversationRunning && (M5.BtnB.wasPressed() || touchNow().wasClicked())) stop = true;
     if ((rainUi || plainUi) && millis() - lastFrame >= 66) {
       lastFrame = millis();
       float open = 0, frac = 0;
@@ -1532,7 +1599,9 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
         frac = rate && shownN ? (float)el / (shownN * 1000.0f / rate) : 0;      // この区切りの再生の進み
       }
       int page = shown && sub.pages() ? sub.pageAt(frac) : 0;
-      if (rainUi) {
+      if (conversationRunning) {
+        drawConversation(shown ? rain::St::Speak : rain::St::Think, false, open, 0);
+      } else if (rainUi) {
         float prog = total > 0 ? (float)doneChunks / total : 0;
         if (shown && sub.pages())
           drawTalkScreen(rain::St::Speak, sub.line(page, 0), C_FG, sub.line(page, 1), prog, 0, open, true);
@@ -1558,7 +1627,7 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     sub.pageEnd.clear();
     sub.total = 0;
     plainPage = -1;
-    if (!(rainUi || plainUi) || !text.length()) return;
+    if (conversationRunning || !(rainUi || plainUi) || !text.length()) return;
     if (rainUi) {
       cv.setFont(&fonts::lgfxJapanGothicP_16);
       buildSubtitle(sub, text, subtitleWidth1(), subtitleWidth2());
@@ -1613,7 +1682,7 @@ void handleReply(const net::Reply &r) {
   lastNetUse = millis();
   if (!r.ok) {
     connState = r.status == 401 || r.status == 403 ? 3 : (r.status > 0 ? 1 : 2);
-    if (rainTalk()) companionHold(rain::St::Error, "うまくいきませんでした", C_ERR, r.error, 2800);   // 相棒が困る。続けて文字で理由を見せる
+    if (!conversationRunning && rainTalk()) companionHold(rain::St::Error, "うまくいきませんでした", C_ERR, r.error, 2800);   // 相棒が困る。続けて文字で理由を見せる
     addMsg("error", r.error);
     openMsg(msgCount - 1);
     wake();
@@ -1632,12 +1701,81 @@ void handleReply(const net::Reply &r) {
     apId = "";
     openMsg(msgCount - 1);
   }
-  buzz(120);   // 返事が来た
+  if (!conversationRunning) buzz(120);   // 返事が来た
   wake();
-  if (rainTalk() && r.chunks == 0 && mode == Mode::Approve) companionHold(rain::St::Approve, "承認が要ります", C_WARN, "", 1600);
-  if (!(rainTalk() && r.chunks > 0)) show();   // 相棒が読み上げるときは、読み終えてから文字の画面（loop の show）
-  if (r.chunks > 0) speak(r);
+  if (!conversationRunning && rainTalk() && r.chunks == 0 && mode == Mode::Approve) companionHold(rain::St::Approve, "承認が要ります", C_WARN, "", 1600);
+  if (!conversationRunning && !(rainTalk() && r.chunks > 0)) show();   // 相棒が読み上げるときは、読み終えてから文字の画面（loop の show）
+  if (r.chunks > 0 && (!conversationRunning || conversationActive)) speak(r);
+  else if (conversationRunning && conversationActive) {
+    drawConversation(rain::St::Happy, false, 0, 0);
+    const uint32_t began = millis();
+    while (millis() - began < 330) {
+      launcher::update();
+      if (conversationStop()) break;
+      delay(10);
+    }
+  }
+  if (conversationRunning && mode == Mode::Approve) conversationActive = false;
   lastActive = millis();
+}
+
+bool conversationStop() {
+  const auto t = touchNow();
+  if (M5.BtnB.wasPressed() || M5.BtnPWR.wasClicked()
+       || (t.wasClicked() && t.x >= 171 && t.x <= 295 && t.y >= 350 && t.y <= 445)) {
+    conversationActive = false;
+  }
+  return !conversationActive;
+}
+
+size_t listenConversation(int16_t *buf) {
+  conversation::Vad vad;
+  constexpr size_t preroll = 4 * MIC_CHUNK;
+  size_t first = 0, used = 0;
+  memset(buf, 0, preroll * sizeof(*buf));
+  bool utterance = false;
+  uint32_t lastDraw = 0, start = millis();
+  M5.Speaker.end();
+  micFailed = !M5.Mic.begin();
+  if (micFailed) return 0;
+  while (used + MIC_CHUNK <= MAX_REC_SAMPLES && millis() - start < 51000) {
+    launcher::update();
+    if (conversationStop()) break;
+    int16_t *block = buf + (utterance ? used : first);
+    if (!M5.Mic.record(block, MIC_CHUNK, MIC_RATE)) { micFailed = true; break; }
+    const uint32_t queued = millis();
+    while (M5.Mic.isRecording() && millis() - queued < 500) {
+      launcher::update();
+      if (conversationStop()) break;
+      delay(3);
+    }
+    if (!conversationActive) break;
+    if (M5.Mic.isRecording()) { micFailed = true; break; }
+    const auto event = vad.observe(block, MIC_CHUNK);
+    const float level = levelOf(block, MIC_CHUNK);
+    if (event == conversation::Vad::Event::IdleTimeout) {
+      conversationActive = false;
+      break;
+    }
+    if (!utterance) {
+      first = (first + MIC_CHUNK) % preroll;
+      if (event == conversation::Vad::Event::Start) {
+        // Rotate three already-detected voice blocks plus one block of context.
+        std::rotate(buf, buf + first, buf + preroll);
+        used = preroll;
+        utterance = true;
+      }
+    } else {
+      used += MIC_CHUNK;
+      if (event == conversation::Vad::Event::End) break;
+    }
+    if (millis() - lastDraw >= 60) {
+      drawConversation(utterance ? rain::St::Rec : rain::St::Idle, true, 0, level);
+      lastDraw = millis();
+    }
+  }
+  M5.Mic.end();
+  return conversationActive && used >= MIC_RATE / 2 ? used : 0;
 }
 
 template <typename Held>
@@ -1647,14 +1785,21 @@ void talkTurn(Held held) {
   net::wifiBegin(cfg);   // しゃべっている間につなぐ
   int16_t *buf = (int16_t *)ps_malloc(MAX_REC_SAMPLES * sizeof(int16_t));
   if (!buf) {
+    conversationActive = false;
     addMsg("error", "メモリが足りません");
     openMsg(msgCount - 1);
     return;
   }
-  if (rainTalk()) drawTalkScreen(rain::St::Rec, "聞いています", C_ACCENT, "話してください", 0, 0, 0);
+  if (conversationRunning) drawConversation(rain::St::Idle, false, 0, 0);
+  else if (rainTalk()) drawTalkScreen(rain::St::Rec, "聞いています", C_ACCENT, "話してください", 0, 0, 0);
   else drawBanner("聞いています", "話してください", C_ACCENT, 0);
   talkCancelled = false;
-  size_t samples = record(buf, held);
+  size_t samples = conversationRunning ? listenConversation(buf) : record(buf, held);
+  if (conversationRunning && samples == 0) {
+    conversationActive = false;
+    free(buf);
+    return;
+  }
   if (talkCancelled) {   // A+B になった（設定を開く操作）: 送らない。長押しは loop の settingsKey が続きを見る
     free(buf);
     show();
@@ -1685,10 +1830,11 @@ void talkTurn(Held held) {
     if (wifiOk) r = net::talk(cfg, (const uint8_t *)buf, samples * 2);
     free(buf);
   };
-  if (rainTalk()) {
+  if (rainTalk() || conversationRunning) {
     uint32_t t0 = millis(), last = 0;
     runBg(work, [&] {
       launcher::update();
+      if (conversationRunning) conversationStop();
       if (millis() - last < 66) {
         delay(4);
         return;
@@ -1697,7 +1843,8 @@ void talkTurn(Held held) {
       uint32_t el = millis() - t0;
       char sub[40];
       snprintf(sub, sizeof(sub), "%u 秒", (unsigned)(el / 1000));
-      if (el < 1500) drawTalkScreen(rain::St::Asr, "聞き取っています", C_ACCENT, "", -1, 0, 0);
+      if (conversationRunning) drawConversation(!conversationActive ? rain::St::Idle : el < 1500 ? rain::St::Asr : rain::St::Think, false, 0, 0);
+      else if (el < 1500) drawTalkScreen(rain::St::Asr, "聞き取っています", C_ACCENT, "", -1, 0, 0);
       else drawTalkScreen(rain::St::Think, "考えています…", C_THINK, sub, -1, 0, 0);
     });
   } else {
@@ -1705,6 +1852,7 @@ void talkTurn(Held held) {
     work();
   }
   if (!wifiOk) {
+    conversationActive = false;
     dg.wifiFail++;
     dg.recSent = 0;
     connState = 2;
@@ -1713,6 +1861,7 @@ void talkTurn(Held held) {
     return;
   }
   dg.recSent = r.ok ? 1 : 0;
+  if (!r.ok) conversationActive = false;
   handleReply(r);
 }
 
@@ -2027,6 +2176,10 @@ void cycleSpeed() {
 
 void menuPick(int item) {
   switch (item) {
+    case MI_CONVERSATION:
+      if (cfg.ready()) { goIdle(); conversationActive = true; }
+      else { freeMap(); mode = Mode::Setup; }
+      break;
     case MI_LOOK: menuView = MenuView::Look; break;
     case MI_INFO: buildInfo(); break;
     case MI_BRIGHT: case MI_VOLUME: case MI_DIM: cycleLevel(item); break;
@@ -2080,7 +2233,7 @@ bool menuInput(const m5::touch_detail_t &t) {
     if (M5.BtnB.wasClicked() || (t.wasClicked() && t.y >= 372) || (vertical && t.distanceY() > 0)) menuView = MenuView::List;
     else if (t.wasClicked() && t.y >= ROW_Y0 && t.y < ROW_Y0 + 2 * ROW_H) {
       if (t.y < ROW_Y0 + ROW_H) {
-        cfg.rain = cfg.rain == 2 ? 1 : cfg.rain == 1 ? 0 : 2;   // kizuna → レイン → なし → kizuna
+        cfg.rain = (cfg.rain + 3) % 4;  // こむぎ → kizuna → レイン → なし → こむぎ
         if (cfg.rain) rain::select(cfg.rain);
       }
       else cfg.talkView = cfg.talkView ? 0 : 1;
@@ -2234,7 +2387,12 @@ void testLine(char *ln) {
     if (mask) launcher::vkeyPress(mask, x > 0 ? x : 200);
     Serial.printf(mask ? "T OK key %s\n" : "T ERR key %s\n", a);
   } else if (sscanf(ln, "t %11s %d %d", b, &x, &y) == 3 && (!strcmp(b, "tap") || !strcmp(b, "rawtap"))) {
-    if (!strcmp(b, "rawtap")) launcher::touchFix(x, y);   // 生の座標: 補正をかけてから当てる
+    if (!strcmp(b, "rawtap")) {
+      launcher::touchFix(x, y);
+      if (!viewport.contains(x, y)) return;
+      x = viewport.logicalX(x);
+      y = viewport.logicalY(y);
+    }
     launcher::vtap(x, y);
     Serial.printf("T OK tap %d %d\n", x, y);
   } else if (!strcmp(ln, "t menu")) {
@@ -2321,19 +2479,27 @@ void setup() {
   M5.begin(c);
   // 電源の緑のライトを消す（利用者 2026-12-05「電源の緑のライト消せるか」）。M5Unified は StopWatch の起動で
   // M5PM1 の LED_EN を入れる（Power_Class.inl）。充電の表示が別の部品で直に光る場合はここでは消えない。
-  M5.Power.M5pm1.setLedEnLevel(false);
+  if (!board::coreS3) M5.Power.M5pm1.setLedEnLevel(false);
   store::load(cfg);
   M5.Display.setBrightness(brightVal());
   cv.setColorDepth(16);
   cv.setPsram(true);
-  cv.createSprite(M5.Display.width(), M5.Display.height());
+  viewport = board::fit(M5.Display.width(), M5.Display.height());
+  if (!cv.createSprite(W, W)) {
+    Serial.println("[companion] display framebuffer unavailable");
+    launcher::back();
+    return;
+  }
+  M5.Display.fillScreen(0);
+  cv.setPivot(CX, CY);
   psramSelfTest();
   if (!rain::begin()) logErr("相棒の絵を読めません（文字の画面になります）");
   readCoredump();
   restoreClockFromRtc();
   rain::select(cfg.rain);
   lastActive = millis();
-  Serial.printf("[companion] %s ready=%d\n", net::FIRMWARE, cfg.ready());
+  Serial.printf("[companion] %s board=%s display=%dx%d ready=%d\n", net::FIRMWARE, board::id,
+                M5.Display.width(), M5.Display.height(), cfg.ready());
   if (!cfg.ready()) {   // OS の登録がまだ: 案内を出す（Wi-Fi の入口は持たない）
     mode = Mode::Setup;
     show();
@@ -2351,6 +2517,17 @@ void setup() {
 void loop() {
   launcher::update();   // M5.update() の代わり（USB の試しの仮想のボタンを入れる）
   testPoll();
+  if (conversationActive) {
+    conversationRunning = true;
+    talkTurn([] { return false; });
+    conversationRunning = false;
+    // An actionable approval must land in its existing explicit UI, never be auto-approved.
+    if (!conversationActive) {
+      if (mode != Mode::Approve) goIdle();
+      show();
+    }
+    return;
+  }
   auto t = touchNow();
   bool anyInput = M5.BtnA.isPressed() || M5.BtnB.isPressed() || t.isPressed() || t.wasClicked();
 

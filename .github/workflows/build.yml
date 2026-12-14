@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   firmware:
-    name: Firmware (PlatformIO, M5Stack StopWatch)
+    name: Firmware (PlatformIO, StopWatch / CoreS3)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,6 +47,8 @@ jobs:
       - name: Host tests (settings / Wi-Fi)
         run: |
           g++ -std=c++17 -Wall -Itools/host/fake -Isrc -Ishim tools/host/test_wifi.cpp -o /tmp/test_wifi && /tmp/test_wifi
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_board.cpp -o /tmp/test_board && /tmp/test_board
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_conversation_vad.cpp -o /tmp/test_conversation_vad && /tmp/test_conversation_vad
 
       # 本体の版（M5OS の ELF と同じソースのふつうの像。機器へ入れる ELF は M5BootLoader の tools/build_apps.sh で作る）。版はタグから（v を除く）。タグでなければ 0.0.0-<sha>。
       # ini の -DFW_VERSION より PLATFORMIO_BUILD_FLAGS の方が後に効く（再定義の警告は出る）
@@ -63,6 +65,12 @@ jobs:
           cat release/manifest.json
           # 1 面は 4MB（partitions/launcher_16MB.csv）。超えたら失敗
           test "$SIZE" -le 4194304
+
+      # CoreS3 の検査用イメージ。実機の M5OS へは本体イメージでなく ELF を置く。
+      - name: Build (CoreS3 application)
+        run: |
+          pio run -e m5-cores3-launcher
+          test "$(stat -c %s .pio/build/m5-cores3-launcher/firmware.bin)" -le 4194304
 
       # ランチャー本体と、USB で最初に 1 回入れる人向けの 1 枚の画像（ランチャー＋コンパニオン）。目録（manifest）には載せない
       - name: Build (launcher)

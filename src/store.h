@@ -20,7 +20,7 @@ struct Settings {
   uint16_t dimSec = 12;    // 操作が無くて暗くなるまでの秒
   uint16_t sleepSec = 45;  // 操作が無くて画面を消すまでの秒
   // 相棒。rain: 0 なし・1 レイン・2 kizuna（既定）。talkView: 0 文字・1 相棒（会話の画面）
-  uint8_t rain = 2;
+  uint8_t rain = 3;
   uint8_t talkView = 1;
   bool ready() const { return ssid.length() && url.length() && key.length(); }
 };
@@ -39,7 +39,7 @@ inline void readOwn(Preferences &p, Settings &s, bool old) {
   s.dimSec = constrain(p.getUShort("dim", 12), 3, 600);
   s.sleepSec = constrain(p.getUShort("slp", 45), s.dimSec + 5, 900);
   // 鍵 "buddy"（0 なし・1 レイン・2 kizuna）。0.5.2 までの cdcomp は "rain"（0/1）だけ: 「なし」の人はそのまま、それ以外は kizuna
-  if (p.isKey("buddy")) s.rain = constrain(p.getUChar("buddy", 2), 0, 2);
+  if (p.isKey("buddy")) s.rain = constrain(p.getUChar("buddy", 3), 0, 3);
   else if (old && p.isKey("rain")) s.rain = p.getUChar("rain", 1) ? 2 : 0;
   s.talkView = p.getUChar("tview", 1) ? 1 : 0;
 }

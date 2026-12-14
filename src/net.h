@@ -1,4 +1,5 @@
 // ControlDeck の機器側 API（/api/v1/companion/device/*）を呼ぶ。Wi-Fi は必要なときだけ入れる。
+// 登録（組み付け）と更新は持たない: Wi-Fi・住所・鍵は OS（M5OS）の登録を読み、更新は OS の目録から入る。
 #pragma once
 #include <Arduino.h>
 #include "wifi_reason.h"
@@ -9,7 +10,7 @@ namespace net {
 #ifndef FW_VERSION
 #define FW_VERSION "0.0.0"
 #endif
-constexpr const char *FIRMWARE = FW_VERSION;
+constexpr const char *FIRMWARE = FW_VERSION;   // アプリの版（ControlDeck へ名乗る）
 constexpr uint32_t SPEECH_RATE_DEFAULT = 24000;
 
 struct Reply {
@@ -24,13 +25,6 @@ struct Reply {
   String approvalId, approvalText;
 };
 
-struct FwOffer {
-  bool available = false;
-  String version, sha256;
-  size_t size = 0;
-  bool force = false;   // ControlDeck の画面で「更新する」が押された
-};
-
 struct Status {
   bool ok = false;
   int status = 0;
@@ -41,7 +35,6 @@ struct Status {
   String top, lastReply;
   int jobs = 0;
   bool speech = false;
-  FwOffer fw;
   bool shotRequested = false;   // 画面の写しを頼まれている
   bool unreadReady = false;     // 裏で終わった結果がある（POST /result で取り出す）
   bool unreadPending = false;   // 裏の仕事がまだ続いている
@@ -77,7 +70,8 @@ struct Neighbor {
   String name, rel;
 };
 
-void wifiBegin(const Settings &s);          // つなぎ始める（待たない）
+void wifiBegin(const Settings &s);          // つなぎ始める（待たない）。前の試しがつながらずに終わっていて予備（ssid2）があれば、もう一方へ替える
+const String &wifiTarget(const Settings &s);   // 今試している（つながっている）接続先の名前
 bool wifiWait(uint32_t timeoutMs);          // つながるまで待つ
 bool wifiUp();
 void wifiOff();
@@ -87,7 +81,6 @@ void scanAllChannels();                      // 次の WiFi.begin を「全チ�
 void wifiSurveyNow(const String &ssid);      // つながらなかった後に周りを 1 回調べる（同名の AP の数・強さ。5 分に 1 回まで）
 const wifireason::Survey &wifiSurvey();      // 最後に調べた結果（same = -1 は未調査）
 
-bool pair(const Settings &s, const String &code, String &keyOut, String &error);
 Reply talk(const Settings &s, const uint8_t *pcm, size_t bytes);
 Status status(const Settings &s);
 // 承認の答え（decision は "yes" / "no"）と、裏で終わった結果の取り出し。返事は talk と同じ形
@@ -97,9 +90,6 @@ int history(const Settings &s, Message *out, int maxCount);
 // 診断（JSON）と画面の写し（PNG）を送る。どちらも状態の更新と同じ起床・同じ接続のついでに呼ぶ
 bool postDiag(const Settings &s, const String &json);
 int postScreenshot(const Settings &s, const uint8_t *png, size_t bytes);
-// ファームウェアを落として ota の空き面へ書く。sha256 が合ったときだけ切り替える（合わなければ破棄して false）。
-// progress(0..1) を呼ぶ。切り替えたら true（呼び出し側が再起動する）。
-bool downloadFirmware(const Settings &s, const FwOffer &offer, void (*progress)(float), String &error);
 // 使える LLM の一覧と今の選択（currentId）。件数（失敗は -1 で error に理由）。選択は PUT（id 空で既定へ戻す）
 int llmChoices(const Settings &s, LlmChoice *out, int maxCount, String &currentId, String &error);
 bool llmSelect(const Settings &s, const String &id, String &error);

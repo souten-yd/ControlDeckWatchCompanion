@@ -2,8 +2,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <Update.h>
-#include <mbedtls/sha256.h>
+#include "wifi_pick.h"
 
 namespace net {
 namespace {
@@ -216,6 +215,8 @@ uint32_t surveyAt = 0;
 wifireason::Survey survey;
 volatile int lastReason = 0;
 bool hooked = false;
+int pick = 0;                    // 接続先（0 プライマリ・1 予備）。つながった方を電源が入っている間だけ覚える
+volatile bool pending = false;   // 前の試しがまだつながっていない（つながったら GOT_IP で消す）
 
 const char *reasonName(int r) {
   switch (r) {
@@ -243,7 +244,8 @@ void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
     Serial.printf("[wifi] disconnected reason %d (%s)\n", r, reasonName(r));
   } else if (ev == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
     lastReason = 0;
-    Serial.printf("[wifi] connected ssid=%s rssi=%d ch=%d\n", WiFi.SSID().c_str(), WiFi.RSSI(), WiFi.channel());
+    pending = false;
+    Serial.printf("[wifi] connected %s rssi=%d ch=%d\n", pick ? "secondary" : "primary", WiFi.RSSI(), WiFi.channel());   // 名前は出さない
   }
 }
 }  // namespace
@@ -262,11 +264,18 @@ void wifiBegin(const Settings &s) {
     WiFi.disconnect(false, false);
     delay(150);
   }
+  // 前の試しがつながらずに終わった: 予備があればもう一方へ（wifi_pick.h）。予備が無ければプライマリのまま
+  if (pending) pick = wifipick::next(s.ssid2.length() > 0, pick);
+  if (pick && !s.ssid2.length()) pick = 0;
   lastReason = 0;
   beganAt = millis();
+  pending = true;
   scanAllChannels();
-  WiFi.begin(s.ssid.c_str(), s.wifiPass.c_str());
+  if (pick) WiFi.begin(s.ssid2.c_str(), s.wifiPass2.c_str());
+  else WiFi.begin(s.ssid.c_str(), s.wifiPass.c_str());
 }
+
+const String &wifiTarget(const Settings &s) { return pick && s.ssid2.length() ? s.ssid2 : s.ssid; }
 
 // 0.5.6: 全部のチャンネルを調べ、同じ名前の AP のうち電波の最も強いものへつなぐ。
 // 既定（WIFI_FAST_SCAN）は同じ名前の AP を最初に見つけた所で調べるのをやめ、そこへつなぐ（sort は効かない）。
@@ -323,36 +332,6 @@ int wifiLastReason() { return lastReason; }
 
 // 画面の 2 行目に出す短い理由（日本語）。言葉は wifi_reason.h（周りを調べた結果で選ぶ）
 const char *wifiReasonJa(int r) { return wifireason::ja(r, survey); }
-
-bool pair(const Settings &s, const String &code, String &keyOut, String &error) {
-  HTTPClient http;
-  if (!beginHttp(http, apiUrl(s, "/pair"))) {
-    error = "ControlDeck の住所が正しくありません";
-    return false;
-  }
-  http.setTimeout(15000);
-  http.addHeader("Content-Type", "application/json");
-  JsonDocument req;
-  req["code"] = code;
-  req["name"] = s.name;
-  req["firmware"] = FIRMWARE;
-  String body;
-  serializeJson(req, body);
-  int status = http.POST(body);
-  String resp = status > 0 ? http.getString() : String();
-  http.end();
-  if (status != 201) {
-    error = detailOf(resp, status);
-    return false;
-  }
-  JsonDocument doc;
-  if (deserializeJson(doc, resp) || !doc["key"].is<const char *>()) {
-    error = "応答を読めません";
-    return false;
-  }
-  keyOut = String((const char *)doc["key"]);
-  return true;
-}
 
 // talk・approve・result の返事（同じ形）を読む
 void parseReply(int status, const String &resp, Reply &r) {
@@ -449,14 +428,6 @@ Status status(const Settings &s) {
     st.approvalId = String((const char *)(doc["unread"]["approval"]["id"] | ""));
     st.approvalText = String((const char *)(doc["unread"]["approval"]["text"] | ""));
   }
-  if (doc["firmware"].is<JsonObject>()) {
-    st.fw.available = true;
-    st.fw.version = String((const char *)(doc["firmware"]["version"] | ""));
-    st.fw.sha256 = String((const char *)(doc["firmware"]["sha256"] | ""));
-    st.fw.size = doc["firmware"]["size"] | 0;
-    st.fw.force = doc["firmware"]["force"] | false;
-    if (!st.fw.version.length() || st.fw.sha256.length() != 64 || st.fw.size < 65536) st.fw = FwOffer();
-  }
   st.ok = true;
   return st;
 }
@@ -499,84 +470,6 @@ int postScreenshot(const Settings &s, const uint8_t *png, size_t bytes) {
   return postBytes(s, "/screenshot", "image/png", png, bytes, 20000, nullptr);   // 201 が成功。負の値は通信の失敗
 }
 
-bool downloadFirmware(const Settings &s, const FwOffer &offer, void (*progress)(float), String &error) {
-  HTTPClient http;
-  if (!beginHttp(http, apiUrl(s, "/firmware/bin"))) {
-    error = "住所が正しくありません";
-    return false;
-  }
-  http.setTimeout(30000);
-  authorize(http, s);
-  int code = http.GET();
-  if (code != 200) {
-    String resp = code > 0 ? http.getString() : String();
-    error = detailOf(resp, code);
-    http.end();
-    return false;
-  }
-  int size = http.getSize();
-  if (size <= 0 || (size_t)size != offer.size) {
-    error = "ファームウェアの大きさが知らされた値と違います";
-    http.end();
-    return false;
-  }
-  if (!Update.begin(size, U_FLASH)) {   // ota の空いている面へ（いま動いている面は触らない）
-    error = String("書き込み先を開けません: ") + Update.errorString();
-    http.end();
-    return false;
-  }
-  mbedtls_sha256_context ctx;
-  mbedtls_sha256_init(&ctx);
-  mbedtls_sha256_starts(&ctx, 0);
-  WiFiClient *stream = http.getStreamPtr();
-  static uint8_t buf[2048];
-  size_t got = 0;
-  uint32_t last = millis();
-  bool ok = true;
-  while (got < (size_t)size) {
-    int avail = stream->available();
-    if (avail > 0) {
-      int n = stream->readBytes(buf, min((size_t)avail, min(sizeof(buf), (size_t)size - got)));
-      if (n <= 0) continue;
-      mbedtls_sha256_update(&ctx, buf, n);
-      if (Update.write(buf, n) != (size_t)n) {
-        error = String("書き込みに失敗: ") + Update.errorString();
-        ok = false;
-        break;
-      }
-      got += n;
-      last = millis();
-      if (progress) progress((float)got / size);
-    } else if (!stream->connected() || millis() - last > 20000) {
-      error = "取得が途中で切れました";
-      ok = false;
-      break;
-    } else {
-      delay(2);
-    }
-  }
-  http.end();
-  uint8_t digest[32];
-  mbedtls_sha256_finish(&ctx, digest);
-  mbedtls_sha256_free(&ctx);
-  if (ok) {
-    char hex[65];
-    for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", digest[i]);
-    if (!String(hex).equalsIgnoreCase(offer.sha256)) {
-      error = "sha256 が合いません（破棄しました）";
-      ok = false;
-    }
-  }
-  if (!ok) {
-    Update.abort();    // 切り替えない。いまの面のまま
-    return false;
-  }
-  if (!Update.end(false)) {   // 画像の検査に通ったときだけ、次の起動の面を切り替える
-    error = String("画像の検査に失敗: ") + Update.errorString();
-    return false;
-  }
-  return true;
-}
 
 int16_t *speechChunk(const Settings &s, const String &turn, int index, size_t &samples, uint32_t &rate, String &text, String &error) {
   size_t len = 0;

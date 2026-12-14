@@ -426,3 +426,73 @@ A ボタン・画面の長押しの「押して話す」はどの画面でも変
 - Brownout 対策（送信電力の段階上げ・`setTxPower`）は**入れていない**。ChaosWatch→ランチャーの切替時の Brownout は再起動直後の 1 回で、Wi-Fi の送信が原因という根拠が無い（電池・給電の側の可能性）。再発して Wi-Fi 開始の直後と分かったら、そのとき入れる。
 - 未検証: 実機でのつながり方（シリアルの理由が何と出るか）。
 
+
+## 18. M5OS の ELF アプリ化（0.6.0・2026-12-14）
+
+機器は M5OS（souten-yd/M5BootLoader）で動く。コンパニオンは OS が読み込む ELF アプリになった。決まりは M5BootLoader の `AGENTS.md`、仕組みは同 `docs/os.md`。
+この章が今の形で、前の章のうち **2.1 の手順 2（機器の設定ページで番号を入れる）・4 章の「設定」（B 長押しのアクセスポイント）・7 章（自分の OTA）・12 章の単体の env** は 0.6.0 で外した（記録として残す）。
+
+### 18.1 利用者の判断（2026-12-14）
+
+- 「自分で Wi-Fi の口を持つ件は、OS が持ってるからいらないはず」→ 機器のアクセスポイント・DNS・設定ページ（`src/portal.*`）を外した。
+- 自分の OTA（`Update`・`esp_ota_*`）は ELF では使えない。更新は OS の目録から入る。
+
+### 18.2 作り方
+
+| 物 | 命令 | 用途 |
+|---|---|---|
+| ELF（機器へ入れる物） | M5BootLoader で `tools/build_apps.sh companion <この checkout> stopwatch <出力先>` | OS のライブラリ（`os/library.txt`）に無い記号があれば止まる。0.6.0 は 0 件（OS へ足した物は無い） |
+| 本体の版 | `pio run -e m5-stopwatch-launcher` | 同じソースをふつうの像として作る。溢れとビルドの確認（取り込みの前に両方を通す） |
+| PC の試験 | `g++ -std=c++17 -Wall -Itools/host/fake -Isrc -Ishim tools/host/test_wifi.cpp -o /tmp/t && /tmp/t` | 設定の持ち方（OS の名前空間へ書かない・引き継ぎ）と Wi-Fi の理由の言葉 |
+
+- env は `m5-stopwatch-launcher` の 1 つ（単体の `m5-stopwatch` は消した。自分の Wi-Fi の入口と OTA が無いと単体では登録も更新もできないため）。
+- shim は `shim/`（正本は M5BootLoader の `shim/`。まるごと写す・ここでは直さない）。前の `launcher/launcher_shim.h`（古い写し）は消した。
+- 入れる: `tools/sdctl.py --port <口> push-elf companion <elf> --name コンパニオン --version 0.6.0 --no-save-sync`（スタックは既定の 16KB）。
+
+### 18.3 登録（Wi-Fi・住所・鍵）
+
+- OS が NVS `cdwifi`（ssid / pass / ssid2 / pass2）・`cdctl`（url / key / name / tz）に持つ。アプリは `shim/launcher_env.h` の `launcher::readNet()` で**読むだけ**（書かない・ログに出さない）。登録は OS のホームで、ControlDeck の「USB でつないで登録」（USB の `prov`）。
+- 0.5.x までの `cdcomp` の ssid / wpass / url / key は読まない（OS の登録だけが正本）。
+- 未登録（Wi-Fi・住所・鍵のどれかが空）で起動すると、待ち受けの代わりに**登録の案内**（`Mode::Setup`）を出す: 何が未登録か・登録の手順・「タップでホームへ戻る」。話す操作は案内へ戻る。設定（A+B）は開ける。
+- 鍵が無効（401 / 403。期限 90 日・取り消し）のとき: 待ち受けに「登録をやり直してください」、設定の「登録のしかた」に同じ案内。機器だけで番号を入れ直す道（6 桁の組み付け）は無くなった（サーバーの `POST /device/pair` は残っているが、機器は呼ばない）。
+- 予備の Wi-Fi（ssid2）: 話している間に裏でつなぐので、shim のようにスキャンで順を決めて待たない。つながらなかったら次の試しでもう一方へ替え、つながった方を電源が入っている間だけ覚える（`src/wifi_pick.h`）。
+
+### 18.4 設定の保存
+
+- 自分の設定（vol・tz・bri・dim・slp・buddy・tview）は名前空間 **`companion`**（＝ id。OS のセーブの同期・書き出しの単位）。0.5.x の `cdcomp` に値があれば、初めて読むときに 1 回だけ写す（`cdcomp` は消さない・以後は読まない。Wi-Fi・鍵は写さない）。
+- どの鍵も機器ごとの設定（音量・明るさ・暗くなるまで・相棒の見た目・時差）なので、機器のあいだの同期は入れない（`app.json` の `save.sync` なし）。
+
+### 18.5 設定の画面と操作
+
+- 開く: A と B を同時に **0.8 秒**（OS の全アプリ共通。`shim/launcher_keys.h` の `launcher::settingsKey()`）。開いていれば閉じる。0.5.x の 1 秒・自前の判定はやめた。
+- 押して話す（A を押した瞬間に録音）はそのまま。A の直後 150ms 以内に B が来れば同時押しとして話し始めない。録音の途中で B も押されたら、録音をやめて送らない（設定を開く操作と取り違えない）。
+- 項目（6 行 × 2 ページ）: 見た目（相棒）・情報・明るさ・音量・暗くなる・使う LLM／読み上げの声・速さ・診断を今すぐ送る・画面の写しを送る・登録のしかた・ホームへ戻る。
+- 無くなった項目: 更新を確かめる（OS のホームの目録で）・Wi-Fi をやり直す・ペアリングをやり直す（どちらも OS の登録）・再起動（ホームへ戻るが同じ働き）。待ち受けの B 3 秒長押し（設定ページ）も無い。
+- タッチは `touchNow()` の 1 か所で読み、OS の補正（`launcher::touchFix`）をかける。
+
+### 18.6 試しの命令（USB シリアル。M5BootLoader の `tools/seq.py` で `launch companion` の後に送る）
+
+| 命令 | 中身 |
+|---|---|
+| `ver` | 版と登録の有無 |
+| `perf` | 内蔵 RAM（空き・最小・最大の塊）・PSRAM・loop のスタックの残り・裏のタスクのスタックの残りの最小・相棒の 1 コマの時間 |
+| `t ui` | 今の画面（idle / reader / news / map / maplist / approve / menu / setup）・設定の中の画面・画面の電源・登録・接続 |
+| `t shot` | いま送ってある面を送る（`tools/shot2png.py <記録> <png>`） |
+| `t key a\|b\|ab [ms]` | 物理ボタンを押す（本物と同じ道。`t key ab 1000` で設定） |
+| `t tap x y`・`t rawtap x y` | タップ（rawtap は生の座標に補正をかけてから当てる） |
+| `t menu`・`t idle`・`t guide`・`t wake` | 設定を開く・待ち受けへ・登録の案内・画面を起こす |
+| `t status`・`t news`・`t map` | 状態を取り直す・ニュース・知識の地図（Wi-Fi と ControlDeck が要る） |
+| `t back` | OS のホームへ戻る |
+
+### 18.7 メモリ
+
+- 裏のタスク（通信。`runBg`・スタック 24KB）は終わるたびにスタックの残りを見て、最小を `[bg] stack free min=` と診断の `mem.bg_stack_min`・`perf` に出す。4KB を切ったら増やす。
+- 失敗の記録の輪（50 件・4.2KB）は、初めて使うときに PSRAM に取る（大きな静的な配列を置かない）。
+- 相棒の束 2 つ（計 1.4MB）は今も像（ELF）に埋めている。ELF は 1.57MB。
+- 相棒 2 人ぶんの入れ物（`rain.cpp` の `Buddy`・6.2KB）は `begin()` で PSRAM に取る。静的な配列だと、構築子を順に呼ぶ輪の終わりの番地が .bss の外（`_end+0x900`）を指す再配置になり、OS の ELF の読み手が読み込みで止まった（実機: `Can't map relative address 0x18386c`）。**読み手は、読み込む節の中（か、その終わりちょうど）を指す `R_XTENSA_RELATIVE` しか直せない。** 構築子を持つ型の静的な配列を置かないこと。
+
+### 18.8 まだのこと
+
+- 素材の 3 つの道（本体・SD・ストリーミング）: 今は本体（埋め込み）だけ。束を ControlDeck の `apps/companion/data/` から取り、ELF には小さい方（kizuna）だけ残す形にすると ELF が約 0.65MB になる。サーバーの素材の目録と、束の照合（sha256）が要る。
+- CoreS3 版（画面 320×240・振動なし。今は 466×466 の丸い画面に決め打ち）。
+- 実機での確認（この版はビルドと PC の試験だけ）。

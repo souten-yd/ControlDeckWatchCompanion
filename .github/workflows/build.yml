@@ -43,22 +43,12 @@ jobs:
           pip install "https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.2.0.post1.zip"
           pio --version
 
-      # Wi-Fi の設定の持ち方と理由の言葉の試験（PC で動く。単体・ランチャー入りの 2 通り）
-      - name: Host tests (Wi-Fi)
+      # 設定の持ち方（OS の名前空間へ書かない・引き継ぎ）と Wi-Fi の理由の言葉の試験（PC で動く）
+      - name: Host tests (settings / Wi-Fi)
         run: |
-          for f in "" "-DCDC_LAUNCHER=1"; do
-            g++ -std=c++17 -Wall $f -Itools/host/fake -Isrc tools/host/test_wifi.cpp -o /tmp/test_wifi && /tmp/test_wifi
-          done
+          g++ -std=c++17 -Wall -Itools/host/fake -Isrc -Ishim tools/host/test_wifi.cpp -o /tmp/test_wifi && /tmp/test_wifi
 
-      # 単体用は先に写しておく。次の手順で PLATFORMIO_BUILD_FLAGS を変えると、PlatformIO が .pio/build を丸ごと作り直して消すため
-      - name: Build (companion, standalone)
-        run: |
-          pio run -e m5-stopwatch
-          mkdir -p standalone
-          cp .pio/build/m5-stopwatch/firmware.bin standalone/companion-standalone.bin
-          ls -l standalone
-
-      # ランチャー用のコンパニオン。版はタグから（v を除く）。タグでなければ 0.0.0-<sha>。
+      # 本体の版（M5OS の ELF と同じソースのふつうの像。機器へ入れる ELF は M5BootLoader の tools/build_apps.sh で作る）。版はタグから（v を除く）。タグでなければ 0.0.0-<sha>。
       # ini の -DFW_VERSION より PLATFORMIO_BUILD_FLAGS の方が後に効く（再定義の警告は出る）
       - name: Build (companion for launcher)
         run: |
@@ -89,7 +79,7 @@ jobs:
 
       - name: Size report
         run: |
-          ls -l standalone release
+          ls -l release
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -97,7 +87,6 @@ jobs:
           name: companion-firmware-${{ github.sha }}
           path: |
             release/
-            standalone/companion-standalone.bin
           if-no-files-found: error
 
       - name: Publish Release assets (tags only)

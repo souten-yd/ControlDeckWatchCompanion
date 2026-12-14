@@ -1,26 +1,24 @@
 // ControlDeck コンパニオン（M5Stack StopWatch / C152）。
-// 待ち受け（時刻・要対応）→ 押して話す → 返事の表示と読み上げ。設計: docs/design-companion-stopwatch.md
+// 待ち受け（時刻・要対応）→ 押して話す → 返事の表示と読み上げ。設計: docs/design.md
+// M5OS の ELF アプリとして動く（入口は M5BootLoader の apps/companion/entry.cpp が setup/loop を呼ぶ）。本体の版（env m5-stopwatch-launcher）も同じソース。
+// Wi-Fi・ControlDeck の登録と更新は OS の仕事: 自分の AP・設定ページ・OTA は持たない（0.6.0）。
 #include <M5Unified.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <esp_core_dump.h>
-#include <esp_ota_ops.h>
+#include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <sys/time.h>
 #include <time.h>
 #include <functional>
 #include <vector>
 #include "net.h"
-#include "portal.h"
 #include "rain.h"
-#ifdef CDC_LAUNCHER
-#include "launcher_shim.h"   // ランチャー入りのビルド: 1 回きりの起動・戻る（launcher/launcher_shim.h）
-#endif
+// shim（正本は M5BootLoader の shim/。まるごと写した物で、ここでは直さない）
+#include "launcher_shim.h"    // 名乗り・戻る
+#include "launcher_keys.h"    // 設定を開く物理ボタン（A+B の長押し）・USB から押す仮想のボタンとタップ
+#include "launcher_touch.h"   // OS が保存したタッチの補正
 #include "store.h"
-
-// OTA の巻き戻し: Arduino の既定は起動直後に「正常」と印を付けてしまうので、自分で印を付ける（下の validateOta）。
-// 新しい面が起動して印を付ける前に再起動（クラッシュ・電源断・ウォッチドッグ）すると、ブートローダーが前の面へ戻す。
-bool verifyRollbackLater() { return true; }
 
 namespace {
 constexpr int W = 466, CX = 233, CY = 233;
@@ -45,8 +43,7 @@ bool historyLoaded = false, screenOn = true, dimmed = false;
 uint32_t lastActive = 0, lastStatusAt = 0, lastNetUse = 0, lastDraw = 0;
 int connState = 0;  // 0 未確認 1 良好 2 失敗 3 鍵が無効
 bool talkRequestedByButton = false;
-bool pendingVerify = false;   // OTA で入った版が、まだ「正常」と確かめられていない
-String otaFailedVersion;
+bool talkCancelled = false;   // 録音の途中で A+B（設定を開く操作）になった: 送らずにやめる
 
 // ---- Noesis のニュースと知識の地図（0.4.0）
 constexpr int MAX_NEWS = 8, MAX_NB = 12, NB_ROWS = 6;
@@ -67,16 +64,14 @@ bool bgPending = false;            // 裏の仕事の結果待ち（待つあい
 bool readyNotified = false;
 int32_t psramBad = -1;     // PSRAM の自己試験の結果（psramSelfTest。合わない語の数・-1 は未実施）
 
-// ---- 設定アプリ（A+B を 1 秒押し続ける。0.4.1）
+// ---- 設定（A+B を 0.8 秒押し続ける＝M5OS の全アプリ共通。launcher_keys.h）
 enum class MenuView { List, Info, Confirm, Models, Voices, Look };
 MenuView menuView = MenuView::List;
-int menuPage = 0, confirmAction = 0;   // confirmAction: 0 ペアリングをやり直す・1 再起動
+int menuPage = 0;
 String infoRows[7];
-#ifdef CDC_LAUNCHER
-constexpr int MENU_ROWS = 6, MENU_ITEMS = 15;   // 末尾に「ランチャーへ戻る」
-#else
-constexpr int MENU_ROWS = 6, MENU_ITEMS = 14;
-#endif
+// 設定の項目（上から）。Wi-Fi・登録・更新は OS の仕事なので、ここには案内と「ホームへ戻る」だけを置く
+enum MenuItem { MI_LOOK, MI_INFO, MI_BRIGHT, MI_VOLUME, MI_DIM, MI_LLM, MI_VOICE, MI_SPEED, MI_DIAG, MI_SHOT, MI_GUIDE, MI_HOME, MENU_ITEMS };
+constexpr int MENU_ROWS = 6;
 // 使う LLM（0.4.3）。一覧は設定アプリで開いたときだけ取る
 constexpr int MAX_LLM = 18;
 net::LlmChoice llms[MAX_LLM];
@@ -99,7 +94,7 @@ struct ErrEntry {
   uint32_t t;
   char m[80];
 };
-ErrEntry errRing[50];
+ErrEntry *errRing = nullptr;   // 50 件（4.2KB）。初めて使うときに PSRAM に取る（大きな静的な配列を置かない）
 int errCount = 0;           // 入れた総数（リングは古いものから上書き）
 struct DiagState {
   uint32_t wifiConnectMs = 0;
@@ -109,7 +104,6 @@ struct DiagState {
   int recSent = -1;         // -1 まだ / 0 失敗 / 1 成功
   int playOk = -1;
   int playChunksOk = 0, playChunksTotal = 0;
-  String ota = "none";
   String panicJson;         // 起動時に読んだ前回のクラッシュの要約（送ったら消す）
   // 状態の取得（GET /status）の呼び出しの記録（0.5.1）。0.5.0 の実機で status と diag が呼ばれなくなった件の診断
   int statusTries = 0, statusNetFail = 0, statusFail = 0, statusOk = 0;
@@ -125,8 +119,12 @@ struct UiStat {
   uint32_t draws = 0;       // 相棒を描いたコマの数（待ち受け・会話の全部）
 } ui;
 bool shotPending = false;
+// 裏のタスク（runBg）のスタックの残りの最小（バイト）。診断と perf に出す。4KB を切ったらスタックを増やす
+volatile uint32_t bgStackMin = 0xFFFFFFFFu;
 
 void logErr(const String &text) {
+  if (!errRing) errRing = (ErrEntry *)heap_caps_calloc(50, sizeof(ErrEntry), MALLOC_CAP_SPIRAM);
+  if (!errRing) return;
   ErrEntry &e = errRing[errCount % 50];
   e.t = millis() / 1000;
   strlcpy(e.m, text.c_str(), sizeof(e.m));
@@ -148,7 +146,8 @@ const char *resetName() {
 }
 
 void readCoredump() {
-  if (esp_core_dump_image_check() != ESP_OK) return;
+  size_t addr = 0, size = 0;
+  if (esp_core_dump_image_get(&addr, &size) != ESP_OK || !size) return;   // 無い。中身の検査は下の get_summary がする
   auto *sum = (esp_core_dump_summary_t *)calloc(1, sizeof(esp_core_dump_summary_t));
   if (!sum) return;
   if (esp_core_dump_get_summary(sum) == ESP_OK) {
@@ -166,7 +165,7 @@ void readCoredump() {
     serializeJson(d, dg.panicJson);
   }
   free(sum);
-}      // 失敗した版は、再起動か「更新する」まで繰り返さない
+}
 
 const uint16_t C_BG = 0x0000, C_FG = 0xFFFF, C_DIM = 0x7BEF, C_ACCENT = 0x07FF, C_WARN = 0xFD20, C_ERR = 0xF800, C_OK = 0x07E0;
 
@@ -262,6 +261,25 @@ void rim(float level01) {
   int a0 = 120, span = (int)(300 * constrain(level01, 0.0f, 1.0f));
   cv.drawArc(CX, CY, CX - 1, CX - 5, a0 + 0, a0 + 300, 0x2104);
   if (span > 0) cv.drawArc(CX, CY, CX - 1, CX - 5, a0, a0 + span, level01 < 0.2f ? C_ERR : C_OK);
+}
+
+// タッチを読む所はここ 1 つ。OS が保存した補正（cdtouch）をかけてから渡す。USB の試しのタップ（launcher::vtap）は 1 回のクリックとして渡す
+m5::touch_detail_t touchNow() {
+  int x, y;
+  if (launcher::vtapTake(x, y)) {
+    m5::touch_detail_t v{};
+    v.x = v.prev_x = v.base_x = x;
+    v.y = v.prev_y = v.base_y = y;
+    v.state = m5::touch_state_t::touch_end;
+    return v;
+  }
+  m5::touch_detail_t t = M5.Touch.getDetail();
+  x = t.x;
+  y = t.y;
+  launcher::touchFix(x, y);
+  t.x = x;
+  t.y = y;
+  return t;
 }
 
 uint32_t lastPushMs = 0;
@@ -427,12 +445,12 @@ void drawTalkScreen(rain::St s, const String &title, uint16_t color, const Strin
 void companionHold(rain::St s, const String &title, uint16_t color, const String &sub, uint32_t ms) {
   uint32_t t0 = millis(), last = 0;
   while (millis() - t0 < ms) {
-    M5.update();
+    launcher::update();
     if (M5.BtnA.wasPressed()) {
       talkRequestedByButton = true;
       break;
     }
-    if (M5.BtnB.wasPressed() || M5.Touch.getDetail().wasClicked()) break;
+    if (M5.BtnB.wasPressed() || touchNow().wasClicked()) break;
     if (millis() - last >= 66) {
       last = millis();
       drawTalkScreen(s, title, color, sub, -1, 0, 0);
@@ -451,6 +469,11 @@ struct BgJob {
 void bgEntry(void *p) {
   BgJob *j = (BgJob *)p;
   j->fn();
+  uint32_t hw = uxTaskGetStackHighWaterMark(nullptr);
+  if (hw < bgStackMin) {
+    bgStackMin = hw;
+    Serial.printf("[bg] stack free min=%u\n", (unsigned)hw);
+  }
   j->done = true;
   vTaskDelete(nullptr);
 }
@@ -531,7 +554,7 @@ void drawIdleRain() {
     title = buf;
     color = C_WARN;
   } else {
-    title = clockKnown() && connState != 3 ? "ボタンを押して話す" : "BtnB 長押しで設定";
+    title = connState == 3 ? "登録をやり直してください" : "ボタンを押して話す";
   }
   String label = connLabel();
   sub = label;
@@ -613,9 +636,13 @@ void drawIdleText() {
     cv.drawString("結果あり・タップで読む", CX, 376);
     cv.setFont(&fonts::lgfxJapanGothicP_24);
   } else {
-    cv.drawString(clockKnown() && connState != 3 ? "ボタンを押して話す" : "BtnB 長押しで設定", CX, 372);
+    cv.drawString(connState == 3 ? "登録をやり直してください" : "ボタンを押して話す", CX, 372);
   }
-  if (cfg.ready() && connState != 3) {
+  if (connState == 3) {   // 鍵が無効: 直し方は設定の「登録のしかた」
+    cv.setFont(&fonts::lgfxJapanGothicP_16);
+    cv.setTextColor(C_DIM);
+    cv.drawString("A+B 長押し → 登録のしかた", CX, 421);
+  } else if (cfg.ready()) {
     cv.setFont(&fonts::lgfxJapanGothicP_20);
     cv.setTextColor(C_DIM);
     if (st.ok && st.modelShort.length()) {       // 今の使う LLM（小さく・上の縁の近く）。クラウドは色を変える
@@ -756,31 +783,22 @@ int voiceSpeedLevel() {
 }
 
 const char *menuLabel(int i, char *buf, size_t n) {
-  if (i == 0) return "見た目（相棒）";
-  i--;   // 以降は 0.4.x の番号のまま
   int vol = 0;
   for (int k = 0; k < 5; k++)
     if (abs((int)cfg.volume - VOLUME_LV[k]) < abs((int)cfg.volume - VOLUME_LV[vol])) vol = k;
-  int dim = 0;
-  for (int k = 0; k < 5; k++)
-    if (abs((int)cfg.dimSec - DIM_LV[k]) < abs((int)cfg.dimSec - DIM_LV[dim])) dim = k;
   switch (i) {
-    case 0: return "情報";
-    case 1: return "更新を確かめる";
-    case 2: snprintf(buf, n, "明るさ  %d/5", cfg.bright); return buf;
-    case 3: snprintf(buf, n, "音量  %d/5", vol + 1); return buf;
-    case 4: snprintf(buf, n, "暗くなる  %d 秒", cfg.dimSec); (void)dim; return buf;
-    case 5: return "Wi-Fi をやり直す";
-    case 6: return "ペアリングをやり直す";
-    case 7: return "診断を今すぐ送る";
-    case 8: return "画面の写しを送る";
-    case 9: snprintf(buf, n, "使う LLM  %s", st.modelShort.length() ? st.modelShort.c_str() : "自動"); return buf;
-    case 10: snprintf(buf, n, "読み上げの声  %s", st.voiceId.length() ? st.voiceName.c_str() : "既定"); return buf;
-    case 11: snprintf(buf, n, "速さ  %d/5", voiceSpeedLevel() + 1); return buf;
-#ifdef CDC_LAUNCHER
-    case 13: return "ランチャーへ戻る";
-#endif
-    default: return "再起動";
+    case MI_LOOK: return "見た目（相棒）";
+    case MI_INFO: return "情報";
+    case MI_BRIGHT: snprintf(buf, n, "明るさ  %d/5", cfg.bright); return buf;
+    case MI_VOLUME: snprintf(buf, n, "音量  %d/5", vol + 1); return buf;
+    case MI_DIM: snprintf(buf, n, "暗くなる  %d 秒", cfg.dimSec); return buf;
+    case MI_LLM: snprintf(buf, n, "使う LLM  %s", st.modelShort.length() ? st.modelShort.c_str() : "自動"); return buf;
+    case MI_VOICE: snprintf(buf, n, "読み上げの声  %s", st.voiceId.length() ? st.voiceName.c_str() : "既定"); return buf;
+    case MI_SPEED: snprintf(buf, n, "速さ  %d/5", voiceSpeedLevel() + 1); return buf;
+    case MI_DIAG: return "診断を今すぐ送る";
+    case MI_SHOT: return "画面の写しを送る";
+    case MI_GUIDE: return "登録のしかた";
+    default: return "ホームへ戻る";
   }
 }
 
@@ -795,19 +813,14 @@ void drawMenu() {
     cv.setFont(&fonts::lgfxJapanGothicP_28);
     cv.setTextColor(C_FG);
     cv.setTextDatum(top_left);
-    if (confirmAction == 2) {
-      String t = voicePick >= 0 ? voices[voicePick].name : String();
-      layout((String("この声にしますか。") + t).c_str());
-    } else {
-      layout(confirmAction == 0 ? "鍵を消してペアリングをやり直します。よいですか。" : "再起動します。よいですか。");
-    }
+    layout((String("この声にしますか。") + (voicePick >= 0 ? voices[voicePick].name : String())).c_str());   // 確認は声の切り替えだけ
     for (int r = 0; r < 5 && r < (int)lines.size(); r++) cv.drawString(lines[r], CX - rowWidth(r) / 2, ROW_Y0 + r * ROW_H);
     cv.fillRoundRect(60, 296, 166, 76, 16, 0x8000);
     cv.fillRoundRect(240, 296, 166, 76, 16, 0x0400);
     cv.setTextDatum(middle_center);
     cv.setTextColor(C_FG);
-    cv.drawString(confirmAction == 2 ? "戻る" : "いいえ", 143, 334);
-    cv.drawString(confirmAction == 2 ? "これにする" : "はい", 323, 334);
+    cv.drawString("戻る", 143, 334);
+    cv.drawString("これにする", 323, 334);
   } else if (menuView == MenuView::Voices) {
     cv.drawString("読み上げの声（この時計だけ）", CX, 40);
     cv.setFont(&fonts::lgfxJapanGothicP_28);
@@ -841,7 +854,7 @@ void drawMenu() {
     cv.drawString("タップで切り替え", CX, 200);
     cv.drawString(cfg.rain ? "待ち受けに相棒が出ます" : "待ち受けは文字になります", CX, 230);
     cv.setFont(&fonts::lgfxJapanGothicP_24);
-    cv.drawString("◀ 戻る(B)", CX, 392);
+    cv.drawString("< 戻る(B)", CX, 392);
   } else if (menuView == MenuView::Models) {
     cv.drawString("使う LLM（この時計だけ）", CX, 40);
     cv.setFont(&fonts::lgfxJapanGothicP_28);
@@ -902,7 +915,7 @@ void drawMenu() {
     cv.setTextDatum(top_center);
     cv.setFont(&fonts::lgfxJapanGothicP_24);
     cv.setTextColor(C_DIM);
-    cv.drawString(menuPage == 0 ? "◀ 戻る(B)   ▼ 次" : "◀ 戻る(B)   ▲ 前", CX, 392);
+    cv.drawString(menuPage == 0 ? "< 戻る(B)   ▼ 次" : "< 戻る(B)   ▲ 前", CX, 392);
   }
   present();
 }
@@ -925,28 +938,41 @@ void drawBanner(const char *title, const char *sub, uint16_t color, float level 
   present();
 }
 
+// 登録の案内（Mode::Setup）。Wi-Fi・ControlDeck の住所・鍵は OS（M5OS）の登録を読むだけなので、ここでは入れられない。
+// 未登録なら起動してすぐこの画面になり、タップ・B でホームへ戻る。登録済みなら設定の「登録のしかた」から見られる（タップで戻る）
 void drawSetup() {
+  const bool ok = cfg.ready();
   cv.fillSprite(C_BG);
   cv.setTextDatum(top_center);
   cv.setFont(&fonts::lgfxJapanGothicP_28);
-  cv.setTextColor(C_ACCENT);
-  cv.drawString("設定ページ", CX, 60);
+  cv.setTextColor(ok ? C_ACCENT : C_WARN);
+  cv.drawString(ok ? "登録のしかた" : "登録がまだです", CX, 56);
   cv.setFont(&fonts::lgfxJapanGothicP_24);
   cv.setTextColor(C_FG);
-  cv.drawString("スマホの Wi-Fi で", CX, 112);
-  cv.setTextColor(C_WARN);
-  cv.drawString(portal::apName(), CX, 148);
-  cv.setTextColor(C_FG);
-  cv.drawString("パスワード", CX, 196);
-  cv.setTextColor(C_WARN);
-  cv.setFont(&fonts::lgfxJapanGothicP_28);
-  cv.drawString(portal::apPassword(), CX, 228);
-  cv.setFont(&fonts::lgfxJapanGothicP_24);
-  cv.setTextColor(C_FG);
-  cv.drawString("につなぎ、開いたページで入力", CX, 278);
+  cv.drawString("Wi-Fi と ControlDeck の登録は", CX, 106);
+  cv.drawString("ホームの画面で行います", CX, 138);
+  cv.setFont(&fonts::lgfxJapanGothicP_20);
   cv.setTextColor(C_DIM);
-  cv.drawString(portal::lastMessage().c_str(), CX, 332);
-  cv.drawString("(開かないときは 192.168.4.1)", CX, 368);
+  cv.drawString("1. ホームへ戻り、USB で PC につなぐ", CX, 186);
+  cv.drawString("2. ControlDeck の 設定 → アカウント →", CX, 214);
+  cv.drawString("コンパニオン機器「USB でつないで登録」", CX, 242);
+  String miss;
+  if (!cfg.ssid.length()) miss += "Wi-Fi ";
+  if (!cfg.url.length()) miss += "住所 ";
+  if (!cfg.key.length()) miss += "鍵 ";
+  cv.setFont(&fonts::lgfxJapanGothicP_24);
+  if (miss.length()) {
+    cv.setTextColor(C_WARN);
+    cv.drawString(String("未登録: ") + miss, CX, 288);
+  } else {
+    cv.setTextColor(connState == 3 ? C_ERR : C_OK);
+    cv.drawString(connState == 3 ? "鍵が無効です（登録し直す）" : "登録済みです", CX, 288);
+  }
+  cv.setTextColor(C_ACCENT);
+  cv.drawString(ok ? "タップで戻る" : "タップでホームへ戻る", CX, 344);
+  cv.setFont(&fonts::lgfxJapanGothicP_16);
+  cv.setTextColor(C_DIM);
+  cv.drawString("（B ボタンでも）", CX, 380);
   present();
 }
 
@@ -972,7 +998,7 @@ void freeMap() {
 
 void goIdle() {
   freeMap();
-  mode = Mode::Idle;
+  mode = cfg.ready() ? Mode::Idle : Mode::Setup;   // 未登録の間は、待ち受けの代わりに登録の案内
 }
 
 void wake() {
@@ -990,7 +1016,6 @@ void wake() {
 
 void powerTick() {
   uint32_t idle = millis() - lastActive;
-  if (mode == Mode::Setup) return;
   if (screenOn && !dimmed && idle > dimMs()) {
     M5.Display.setBrightness(20);
     dimmed = true;
@@ -1029,6 +1054,7 @@ void buzz(int ms, int level = 160) {
 }
 
 bool ensureNet(uint32_t timeoutMs) {
+  if (!cfg.ready()) return false;   // OS の登録がまだ（空の名前でつなぎに行って待たない）
   setCpuFrequencyMhz(240);
   lastNetUse = millis();
   uint32_t began = millis();
@@ -1037,72 +1063,18 @@ bool ensureNet(uint32_t timeoutMs) {
   if (ok) dg.wifiConnectMs = millis() - began;
   else {
     dg.wifiFail++;
-    net::wifiSurveyNow(cfg.ssid);   // 同じ名前の AP の数・強さを調べ、画面と診断の理由に使う（5 分に 1 回まで）
+    net::wifiSurveyNow(net::wifiTarget(cfg));   // 同じ名前の AP の数・強さを調べ、画面と診断の理由に使う（5 分に 1 回まで）
   }
   lastNetUse = millis();
   return ok;
 }
 
-void detectPendingVerify() {
-  esp_ota_img_states_t state;
-  if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY)
-    pendingVerify = true;
-}
-
-// 動いて ControlDeck と話せた（または 60 秒落ちずに動いた）ら、この版を正常とする。以後は巻き戻らない
-void validateOta() {
-#ifdef CDC_LAUNCHER
-  return;   // 正常の確認はランチャーの confirm()（loop の 30 秒）
-#endif
-  if (!pendingVerify) return;
-  esp_ota_mark_app_valid_cancel_rollback();
-  pendingVerify = false;
-}
-
-void otaProgress(float f) {
-  static uint32_t at = 0;
-  if (millis() - at < 250) return;
-  at = millis();
-  drawBanner("更新しています", "電源を切らないでください", C_WARN, f);
-}
-
-#ifdef CDC_LAUNCHER
-// ランチャー入りのビルドは、自分では書き換えない（3 面の表では別のアプリの面を上書きしうる）。更新はランチャーへ戻って入れる。
-// 状態の更新のついでに分かった更新は覚えるだけ（勝手に戻らない）。設定の「更新を確かめる」で押したときに戻る（menuUpdate）。
-String launcherOffer;
-void maybeUpdate(const net::FwOffer &o) {
-  if (o.available) launcherOffer = o.version;
-}
-[[noreturn]] void backToLauncher(bool update) {
-  M5.Speaker.stop();   // 音を残さない
+// OS のホームへ戻る（音を残さない）。更新・登録・ほかのアプリはホームから
+[[noreturn]] void backToHome() {
+  M5.Speaker.stop();
   M5.Speaker.end();
-  launcher::back(update);
+  launcher::back();
 }
-#else
-// 新しい版があれば入れる。条件: 充電中か電池 50% 以上（画面の「更新する」を押したときは 20% 以上か充電中）
-void maybeUpdate(const net::FwOffer &o) {
-  if (!o.available) return;
-  if (o.version == otaFailedVersion && !o.force) return;
-  int batt = M5.Power.getBatteryLevel();
-  bool charging = M5.Power.isCharging();
-  bool allowed = o.force ? (charging || batt >= 20) : (charging || batt >= 50);
-  if (!allowed) return;
-  wake();
-  drawBanner("更新しています", o.version.c_str(), C_WARN, 0);
-  String err;
-  dg.ota = "downloading " + o.version;
-  if (net::downloadFirmware(cfg, o, otaProgress, err)) {
-    dg.ota = "installed " + o.version;
-    drawBanner("更新しました", "再起動します", C_OK);
-    delay(1200);
-    ESP.restart();   // 新しい面が起動し、正常と確かめられなければ前の面へ戻る
-  }
-  otaFailedVersion = o.version;
-  dg.ota = "failed " + o.version;
-  addMsg("error", "更新に失敗しました: " + err);
-}
-
-#endif
 
 // 画面の写し: 画面は必ず `cv`（スプライト）を経由して出すので、今の画面は cv にある。半分に縮めて PNG にする。
 // createPng は圧縮器の作業領域（約 300KB）を取るので、取れない（0.5.x の実機で写しが届かなかった原因の疑い）ときは
@@ -1299,9 +1271,11 @@ String buildDiag() {
   pl["ok"] = dg.playOk;
   pl["chunks_ok"] = dg.playChunksOk;
   pl["chunks"] = dg.playChunksTotal;
-  d["ota"] = dg.ota + (pendingVerify ? " (pending verify)" : "");
+  m["bg_stack_min"] = bgStackMin == 0xFFFFFFFFu ? -1 : (int)bgStackMin;   // 裏のタスクのスタックの残りの最小（-1 はまだ動いていない）
+  m["loop_stack_min"] = (int)uxTaskGetStackHighWaterMark(nullptr);
+  d["ota"] = "os";   // 更新は OS の目録から（自分では入れない）
   JsonArray errs = d["errors"].to<JsonArray>();
-  int n = min(errCount, 50);
+  int n = errRing ? min(errCount, 50) : 0;
   for (int i = max(0, errCount - n); i < errCount; i++) {
     JsonObject e = errs.add<JsonObject>();
     e["t"] = errRing[i % 50].t;
@@ -1361,7 +1335,6 @@ void refreshStatus(bool force = false, bool quiet = false) {
     connState = 1;
     dg.statusOk++;
     dg.statusLastOkAt = millis();
-    validateOta();
     if (s.now > 1735689600) setClock(s.now, s.utcOffsetMin);
     notifyUnread();
     if (quiet) return;     // 結果待ちの 30 秒ごとの見張りは、知らせの確認だけ（診断・更新・履歴は 5 分の通常の更新で）
@@ -1377,7 +1350,6 @@ void refreshStatus(bool force = false, bool quiet = false) {
       dg.panicJson = "";
       esp_core_dump_image_erase();   // 送れたので消す（次は別のクラッシュだけを報告する）
     }
-    maybeUpdate(s.fw);
   } else {
     dg.statusFail++;
     logErr(String("状態の取得に失敗: ") + s.status + " " + s.error);
@@ -1418,7 +1390,7 @@ size_t record(int16_t *buf, Held held) {
   size_t idx = 0;
   uint32_t shown = 0, start = millis();
   while (held() && idx + MIC_CHUNK <= MAX_REC_SAMPLES) {
-    M5.update();
+    launcher::update();
     if (M5.Mic.isRecording() < 2) {
       M5.Mic.record(buf + idx, MIC_CHUNK, MIC_RATE);
       idx += MIC_CHUNK;
@@ -1545,12 +1517,12 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
   dg.playOk = 1;
   // 入力と絵。取得を待つあいだも、鳴らしているあいだも同じ物を呼ぶ
   auto pump = [&]() {
-    M5.update();
+    launcher::update();
     if (M5.BtnA.wasPressed()) {
       talkRequestedByButton = true;
       stop = true;
     }
-    if (M5.BtnB.wasPressed() || M5.Touch.getDetail().wasClicked()) stop = true;
+    if (M5.BtnB.wasPressed() || touchNow().wasClicked()) stop = true;
     if ((rainUi || plainUi) && millis() - lastFrame >= 66) {
       lastFrame = millis();
       float open = 0, frac = 0;
@@ -1681,7 +1653,13 @@ void talkTurn(Held held) {
   }
   if (rainTalk()) drawTalkScreen(rain::St::Rec, "聞いています", C_ACCENT, "話してください", 0, 0, 0);
   else drawBanner("聞いています", "話してください", C_ACCENT, 0);
+  talkCancelled = false;
   size_t samples = record(buf, held);
+  if (talkCancelled) {   // A+B になった（設定を開く操作）: 送らない。長押しは loop の settingsKey が続きを見る
+    free(buf);
+    show();
+    return;
+  }
   if (samples < MIC_RATE / 2) {
     free(buf);
     if (!micFailed && samples < MIC_RATE / 4) {   // 押してすぐ離した（0.25 秒未満）は押し間違いとして何も出さない
@@ -1710,7 +1688,7 @@ void talkTurn(Held held) {
   if (rainTalk()) {
     uint32_t t0 = millis(), last = 0;
     runBg(work, [&] {
-      M5.update();
+      launcher::update();
       if (millis() - last < 66) {
         delay(4);
         return;
@@ -1730,7 +1708,7 @@ void talkTurn(Held held) {
     dg.wifiFail++;
     dg.recSent = 0;
     connState = 2;
-    addMsg("error", "Wi-Fi につながりません。BtnB 長押しで設定を見直せます");
+    addMsg("error", "Wi-Fi につながりません。登録は設定（A+B 長押し）の「登録のしかた」で確かめられます");
     openMsg(msgCount - 1);
     return;
   }
@@ -1873,9 +1851,7 @@ void fetchResult() {
   handleReply(net::result(cfg));
 }
 
-// ---- 設定アプリ
-
-void enterSetup();   // 下の「設定モード」（Wi-Fi の設定ページ）
+// ---- 設定
 
 void openMenu() {
   wake();
@@ -1908,39 +1884,6 @@ void toast(const char *title, const char *sub, uint16_t color) {
   delay(1600);
 }
 
-void menuUpdate() {
-  drawBanner("確かめています", "ControlDeck に聞いています", C_ACCENT);
-  if (!ensureNet(12000)) {
-    toast("つながりません", "Wi-Fi を確かめてください", C_ERR);
-    return;
-  }
-  net::Status s = net::status(cfg);
-  lastNetUse = millis();
-  if (!s.ok) {
-    toast("確かめられません", s.error.c_str(), C_ERR);
-    return;
-  }
-  st = s;
-  connState = 1;
-  if (!s.fw.available) {
-    toast("最新です", net::FIRMWARE, C_OK);
-    return;
-  }
-#ifdef CDC_LAUNCHER
-  drawBanner("ランチャーで更新できます", s.fw.version.c_str(), C_WARN);   // 入れるのはランチャー（戻ってすぐ目録を取って一覧を出す）
-  delay(1800);
-  backToLauncher(true);
-#endif
-  if (!(M5.Power.isCharging() || M5.Power.getBatteryLevel() >= (s.fw.force ? 20 : 50))) {
-    toast("電池が足りません", "充電するか 50% 以上で", C_WARN);
-    return;
-  }
-  maybeUpdate(s.fw);   // 成功すれば再起動する。ここへ戻るのは失敗か、見送り
-  #ifndef CDC_LAUNCHER
-  toast("更新できませんでした", otaFailedVersion.c_str(), C_ERR);
-#endif
-}
-
 void menuSendDiag() {
   drawBanner("送っています", "診断", C_ACCENT);
   if (!ensureNet(12000)) {
@@ -1964,10 +1907,10 @@ void menuSendShot() {
 }
 
 void cycleLevel(int item) {
-  if (item == 2) {
+  if (item == MI_BRIGHT) {
     cfg.bright = cfg.bright % 5 + 1;
     M5.Display.setBrightness(brightVal());
-  } else if (item == 3) {
+  } else if (item == MI_VOLUME) {
     int cur = 0;
     for (int k = 0; k < 5; k++)
       if (abs((int)cfg.volume - VOLUME_LV[k]) < abs((int)cfg.volume - VOLUME_LV[cur])) cur = k;
@@ -2047,7 +1990,6 @@ void tryVoice(int idx) {
   net::VoiceChoice v = voices[idx];
   speakWith([&v](int, size_t &n, uint32_t &rate, int &, String &err, String &) { return net::voiceSample(cfg, v.id, n, rate, err); }, 1, net::SPEECH_RATE_DEFAULT);
   lastNetUse = millis();
-  confirmAction = 2;
   menuView = MenuView::Confirm;
 }
 
@@ -2084,26 +2026,17 @@ void cycleSpeed() {
 }
 
 void menuPick(int item) {
-  if (item == 0) {
-    menuView = MenuView::Look;
-    return;
-  }
-  item--;   // 以降は 0.4.x の番号のまま
   switch (item) {
-    case 0: buildInfo(); break;
-    case 1: menuUpdate(); break;
-    case 2: case 3: case 4: cycleLevel(item); break;
-    case 5: enterSetup(); break;                  // Wi-Fi の設定ページ（既存の portal）
-    case 6: confirmAction = 0; menuView = MenuView::Confirm; break;
-    case 7: menuSendDiag(); break;
-    case 8: menuSendShot(); break;
-    case 9: openModels(); break;
-    case 10: openVoices(); break;
-    case 11: cycleSpeed(); break;
-    case 12: confirmAction = 1; menuView = MenuView::Confirm; break;
-#ifdef CDC_LAUNCHER
-    case 13: backToLauncher(false); break;
-#endif
+    case MI_LOOK: menuView = MenuView::Look; break;
+    case MI_INFO: buildInfo(); break;
+    case MI_BRIGHT: case MI_VOLUME: case MI_DIM: cycleLevel(item); break;
+    case MI_LLM: openModels(); break;
+    case MI_VOICE: openVoices(); break;
+    case MI_SPEED: cycleSpeed(); break;
+    case MI_DIAG: menuSendDiag(); break;
+    case MI_SHOT: menuSendShot(); break;
+    case MI_GUIDE: freeMap(); mode = Mode::Setup; break;   // 登録の案内（タップで戻る）
+    case MI_HOME: backToHome(); break;
   }
 }
 
@@ -2112,18 +2045,10 @@ bool menuInput(const m5::touch_detail_t &t) {
   bool flick = t.wasFlicked() || t.wasDragged();
   bool vertical = flick && abs(t.distanceY()) >= abs(t.distanceX()) && abs(t.distanceY()) > 40;
   if (menuView == MenuView::Confirm) {
-    if (M5.BtnB.wasClicked()) menuView = confirmAction == 2 ? MenuView::Voices : MenuView::List;
+    if (M5.BtnB.wasClicked()) menuView = MenuView::Voices;
     else if (t.wasClicked() && t.y >= 290 && t.y <= 380) {
-      if (t.x < CX) menuView = confirmAction == 2 ? MenuView::Voices : MenuView::List;
-      else if (confirmAction == 2) commitVoice();
-      else if (confirmAction == 0) {
-        store::clearKey(cfg);     // 鍵を消し、既存の設定ページで番号を入れ直す
-        enterSetup();
-      } else {
-        drawBanner("再起動します", "", C_WARN);
-        delay(600);
-        ESP.restart();
-      }
+      if (t.x < CX) menuView = MenuView::Voices;
+      else commitVoice();
     } else return false;
     return true;
   }
@@ -2185,17 +2110,6 @@ bool menuInput(const m5::touch_detail_t &t) {
   return true;
 }
 
-// A+B を 1 秒押し続けたか（途中で離したら false）
-bool chordHeld(uint32_t ms) {
-  uint32_t t0 = millis();
-  while (M5.BtnA.isPressed() && M5.BtnB.isPressed()) {
-    if (millis() - t0 >= ms) return true;
-    delay(10);
-    M5.update();
-  }
-  return false;
-}
-
 // A を押した直後に B が来るかを短く待つ（来れば同時押し。来なければ今までどおり話す）
 bool chordSoon(uint32_t ms) {
   uint32_t t0 = millis();
@@ -2203,7 +2117,7 @@ bool chordSoon(uint32_t ms) {
     if (M5.BtnB.isPressed()) return true;
     if (!M5.BtnA.isPressed()) return false;
     delay(5);
-    M5.update();
+    launcher::update();
   }
   return false;
 }
@@ -2260,15 +2174,124 @@ bool browseInput(const m5::touch_detail_t &t) {
   return true;
 }
 
-// ---------------------------------------------------------------- 設定モード
+// ---------------------------------------------------------------- 試しの命令（USB シリアル。実機の試験はこれで回す）
+//   ver / perf / t ui / t shot / t key a|b|ab [ms] / t tap x y / t rawtap x y / t menu / t idle / t guide / t wake / t status / t news / t map / t back
 
-void enterSetup() {
-  wake();
-  net::wifiOff();
-  portal::begin(cfg);
-  mode = Mode::Setup;
-  M5.Display.setBrightness(brightVal());
-  show();
+const char *modeName() {
+  return mode == Mode::Idle ? "idle" : mode == Mode::Reader ? "reader" : mode == Mode::News ? "news" : mode == Mode::Map ? "map" : mode == Mode::MapList ? "maplist" : mode == Mode::Approve ? "approve" : mode == Mode::Menu ? "menu" : "setup";
+}
+
+// いま送ってある面（cv）を USB へ送る。M5BootLoader の tools/shot2png.py <記録> <png> で絵にする
+void shotOut() {
+  const uint8_t *px = (const uint8_t *)cv.getBuffer();
+  const int w = cv.width(), h = cv.height();
+  if (!px || w < 1 || h < 1) {
+    Serial.println("T SHOT ERR nobuf");
+    return;
+  }
+  static const char tb[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const size_t total = (size_t)w * h * 2, step = 192;   // 3 の倍数（行ごとに独立した base64）
+  Serial.printf("T SHOT %d %d\n", w, h);
+  char line[2 + 256 + 2];
+  for (size_t off = 0; off < total; off += step) {
+    const size_t n = min(step, total - off);
+    size_t o = 0;
+    line[o++] = 'S';
+    line[o++] = ' ';
+    for (size_t i = 0; i < n; i += 3) {
+      const uint32_t b0 = px[off + i], b1 = i + 1 < n ? px[off + i + 1] : 0, b2 = i + 2 < n ? px[off + i + 2] : 0;
+      const uint32_t v = b0 << 16 | b1 << 8 | b2;
+      line[o++] = tb[v >> 18];
+      line[o++] = tb[(v >> 12) & 63];
+      line[o++] = i + 1 < n ? tb[(v >> 6) & 63] : '=';
+      line[o++] = i + 2 < n ? tb[v & 63] : '=';
+    }
+    line[o++] = '\n';
+    Serial.write((const uint8_t *)line, o);
+  }
+  Serial.println("T SHOT END");
+}
+
+void testLine(char *ln) {
+  char a[12] = "", b[12] = "";
+  int x = 0, y = 0;
+  if (!strcmp(ln, "ver")) {
+    Serial.printf("companion %s ready=%d\n", net::FIRMWARE, cfg.ready());
+  } else if (!strcmp(ln, "perf")) {
+    Serial.printf("PERF internal=%u min=%u largest=%u psram=%u loop_stack_free=%u bg_stack_min=%d frames=%u frame_ms=%.1f max_ms=%u\n",
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)ESP.getFreePsram(),
+                  (unsigned)uxTaskGetStackHighWaterMark(nullptr), bgStackMin == 0xFFFFFFFFu ? -1 : (int)bgStackMin,
+                  (unsigned)ui.frames, ui.frames ? (float)ui.totalMs / ui.frames : 0.0f, (unsigned)ui.maxMs);
+  } else if (!strcmp(ln, "t ui")) {
+    static const char *mv[] = {"list", "info", "confirm", "models", "voices", "look"};
+    Serial.printf("T UI mode=%s menu=%s page=%d screen=%s dim=%d ready=%d conn=%d msgs=%d\n", modeName(),
+                  mode == Mode::Menu ? mv[(int)menuView] : "-", mode == Mode::Menu ? menuPage : page, screenOn ? "on" : "off", dimmed, cfg.ready(), connState, msgCount);
+  } else if (!strcmp(ln, "t shot")) {
+    shotOut();
+  } else if (sscanf(ln, "t key %11s %d", a, &x) >= 1) {
+    const uint8_t mask = !strcmp(a, "a") ? 1 : !strcmp(a, "b") ? 2 : !strcmp(a, "ab") ? 3 : !strcmp(a, "pwr") ? 4 : 0;
+    if (mask) launcher::vkeyPress(mask, x > 0 ? x : 200);
+    Serial.printf(mask ? "T OK key %s\n" : "T ERR key %s\n", a);
+  } else if (sscanf(ln, "t %11s %d %d", b, &x, &y) == 3 && (!strcmp(b, "tap") || !strcmp(b, "rawtap"))) {
+    if (!strcmp(b, "rawtap")) launcher::touchFix(x, y);   // 生の座標: 補正をかけてから当てる
+    launcher::vtap(x, y);
+    Serial.printf("T OK tap %d %d\n", x, y);
+  } else if (!strcmp(ln, "t menu")) {
+    openMenu();
+    show();
+    Serial.println("T OK menu");
+  } else if (!strcmp(ln, "t idle")) {
+    wake();
+    goIdle();
+    show();
+    Serial.printf("T OK %s\n", modeName());
+  } else if (!strcmp(ln, "t guide")) {
+    wake();
+    freeMap();
+    mode = Mode::Setup;
+    show();
+    Serial.println("T OK guide");
+  } else if (!strcmp(ln, "t wake")) {
+    wake();
+    show();
+    Serial.println("T OK wake");
+  } else if (!strcmp(ln, "t status")) {
+    refreshStatus(true);
+    show();
+    Serial.printf("T OK status conn=%d reason=%d\n", connState, net::wifiLastReason());
+  } else if (!strcmp(ln, "t news") || !strcmp(ln, "t map")) {
+    if (!cfg.ready()) {
+      Serial.println("T ERR not registered");
+      return;
+    }
+    if (ln[2] == 'n') openNews();
+    else openMap("");
+    show();
+    Serial.printf("T OK %s\n", modeName());
+  } else if (!strcmp(ln, "t back")) {
+    Serial.println("T OK back");
+    Serial.flush();
+    backToHome();
+  } else if (ln[0]) {
+    Serial.printf("T ERR unknown: %s\n", ln);
+  }
+}
+
+void testPoll() {
+  static char ln[64];
+  static size_t n = 0;
+  while (Serial.available()) {
+    const int c = Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      ln[n] = 0;
+      n = 0;
+      testLine(ln);
+    } else if (n + 1 < sizeof(ln)) {
+      ln[n++] = (char)c;
+    }
+  }
 }
 
 }  // namespace
@@ -2289,9 +2312,8 @@ void psramSelfTest() {
 }
 
 void setup() {
-#ifdef CDC_LAUNCHER
-  launcher::begin("companion", FW_VERSION);   // 最初に: 以後のリセット・クラッシュはランチャーへ戻る
-#endif
+  launcher::begin("companion", FW_VERSION);   // 最初に名乗る（OS の台帳）
+  Serial.begin(115200);
   auto c = M5.config();
   c.internal_mic = true;
   c.internal_spk = true;
@@ -2300,20 +2322,21 @@ void setup() {
   // 電源の緑のライトを消す（利用者 2026-12-05「電源の緑のライト消せるか」）。M5Unified は StopWatch の起動で
   // M5PM1 の LED_EN を入れる（Power_Class.inl）。充電の表示が別の部品で直に光る場合はここでは消えない。
   M5.Power.M5pm1.setLedEnLevel(false);
+  store::load(cfg);
   M5.Display.setBrightness(brightVal());
   cv.setColorDepth(16);
   cv.setPsram(true);
   cv.createSprite(M5.Display.width(), M5.Display.height());
-  detectPendingVerify();
   psramSelfTest();
   if (!rain::begin()) logErr("相棒の絵を読めません（文字の画面になります）");
   readCoredump();
   restoreClockFromRtc();
-  store::load(cfg);
   rain::select(cfg.rain);
   lastActive = millis();
-  if (M5.BtnB.isPressed() || !cfg.ready()) {
-    enterSetup();
+  Serial.printf("[companion] %s ready=%d\n", net::FIRMWARE, cfg.ready());
+  if (!cfg.ready()) {   // OS の登録がまだ: 案内を出す（Wi-Fi の入口は持たない）
+    mode = Mode::Setup;
+    show();
     return;
   }
   drawBanner("つないでいます…", cfg.name.c_str(), C_ACCENT);
@@ -2326,21 +2349,10 @@ void setup() {
 }
 
 void loop() {
-  M5.update();
-  auto t = M5.Touch.getDetail();
-  bool anyInput = M5.BtnA.isPressed() || M5.BtnB.isPressed() || t.isPressed();
-
-  if (mode == Mode::Setup) {
-    portal::loop();
-    if (millis() - lastDraw > 1000) show();
-    if (portal::finished()) {
-      portal::end();
-      delay(500);
-      ESP.restart();
-    }
-    delay(5);
-    return;
-  }
+  launcher::update();   // M5.update() の代わり（USB の試しの仮想のボタンを入れる）
+  testPoll();
+  auto t = touchNow();
+  bool anyInput = M5.BtnA.isPressed() || M5.BtnB.isPressed() || t.isPressed() || t.wasClicked();
 
   if (anyInput) {
     bool wasOff = !screenOn;
@@ -2358,17 +2370,43 @@ void loop() {
     }
   }
 
-  // 設定アプリ: A と B を同時に 1 秒（どの画面からでも）。A が先でも B が先でも、押し間違いでは入らない。
-  // A を押した瞬間に B も押されていれば（または 150ms 以内に B が来れば）同時押し。そうでなければ今までどおり話し始め
-  if (M5.BtnA.wasPressed()) {
-    if (M5.BtnB.isPressed() || chordSoon(150)) {
-      if (chordHeld(1000)) {
-        buzz(80);
-        openMenu();
-        show();
-      }
-      return;     // 同時押しは話し始めにしない
+  // 設定: A と B を同時に 0.8 秒（どの画面からでも。開いていれば閉じる）。判定は shim（全アプリ共通）
+  if (launcher::settingsKey()) {
+    buzz(80);
+    if (mode == Mode::Menu) goIdle();
+    else openMenu();
+    show();
+    return;
+  }
+  if (launcher::settingsKeysHeld()) {   // 2 つのキーを押している間は、単独のキーの操作（話し始め・戻る）を動かさない
+    delay(10);
+    return;
+  }
+
+  if (mode == Mode::Setup) {   // 登録の案内
+    if (M5.BtnB.wasClicked() || t.wasClicked()) {
+      if (!cfg.ready()) backToHome();   // 登録は OS のホームで
+      goIdle();
+      show();
+    } else if (screenOn && millis() - lastDraw > 5000) {
+      show();
     }
+    powerTick();
+    delay(screenOn ? 10 : 30);
+    return;
+  }
+
+  // 未登録の間は話せない（設定から別の画面にいても、話そうとしたら登録の案内へ）
+  if (!cfg.ready() && (M5.BtnA.wasPressed() || t.wasHold())) {
+    freeMap();
+    mode = Mode::Setup;
+    show();
+    return;
+  }
+
+  // A を押した瞬間に B も押されていれば（または 150ms 以内に B が来れば）同時押し＝設定の長押しの始まり。話し始めにしない
+  if (M5.BtnA.wasPressed()) {
+    if (M5.BtnB.isPressed() || chordSoon(150)) return;
     if (M5.BtnA.isPressed()) talkRequestedByButton = true;   // 待っているあいだに押し始めを使い切ったので、ここで話し始めにする
     else return;                                              // 一瞬だけ押して離した（話し始めにしない）
   }
@@ -2376,19 +2414,21 @@ void loop() {
   // 押して話す: A ボタン、または画面の長押し（押している間。離すと送る）
   if (M5.BtnA.wasPressed() || talkRequestedByButton) {
     talkRequestedByButton = false;
-    talkTurn([] { M5.update(); return M5.BtnA.isPressed(); });
+    // 話している途中で B も押されたら（A+B＝設定を開く操作）、録音をやめて送らない
+    talkTurn([] {
+      launcher::update();
+      if (M5.BtnB.isPressed()) {
+        talkCancelled = true;
+        return false;
+      }
+      return M5.BtnA.isPressed();
+    });
     show();
     return;
   }
   if (t.wasHold()) {
-    talkTurn([] { M5.update(); return M5.Touch.getDetail().isPressed(); });
+    talkTurn([] { launcher::update(); return touchNow().isPressed(); });
     show();
-    return;
-  }
-
-  // 設定へ: B 長押し 3 秒（待ち受けのとき）
-  if (mode == Mode::Idle && M5.BtnB.pressedFor(3000)) {
-    enterSetup();
     return;
   }
 
@@ -2467,15 +2507,12 @@ void loop() {
   }
 
   // 裏の結果を待つあいだは 30 秒ごとに知らせの有無だけ見る（待ちが無ければ今の 5 分のまま）
-  if (bgPending && mode != Mode::Setup && millis() - lastStatusAt > STATUS_WAIT_MS) refreshStatus(true, true);
-  if (pendingVerify && millis() > 60000) validateOta();   // 60 秒落ちずに動いた
-#ifdef CDC_LAUNCHER
+  if (bgPending && millis() - lastStatusAt > STATUS_WAIT_MS) refreshStatus(true, true);
   static bool launcherOk = false;
   if (!launcherOk && millis() > 30000) {   // 30 秒落ちずに動いた
     launcher::confirm();
     launcherOk = true;
   }
-#endif
   powerTick();
   delay(screenOn ? 10 : 30);
 }

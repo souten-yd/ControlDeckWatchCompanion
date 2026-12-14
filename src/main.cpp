@@ -16,6 +16,7 @@
 #include "net.h"
 #include "rain.h"
 #include "mascot.h"
+#include "spoken_cue.h"
 // shim（正本は M5BootLoader の shim/。まるごと写した物で、ここでは直さない）
 #include "launcher_shim.h"    // 名乗り・戻る
 #include "Board.h"
@@ -51,7 +52,9 @@ int connState = 0;  // 0 未確認 1 良好 2 失敗 3 鍵が無効
 bool talkRequestedByButton = false;
 bool conversationActive = false;
 bool conversationRunning = false;  // keep the text-free rendering until an in-flight request returns
-void drawConversation(rain::St s, bool micOpen, float mouth, float level);
+void drawConversation(rain::St s, bool micOpen, float mouth, float level,
+                      const String *line1 = nullptr, const String *line2 = nullptr,
+                      const spoken::Cue *captionCue = nullptr);
 bool conversationStop();
 bool talkCancelled = false;   // 録音の途中で A+B（設定を開く操作）になった: 送らずにやめる
 
@@ -468,7 +471,9 @@ void drawTalkScreen(rain::St s, const String &title, uint16_t color, const Strin
 }
 
 // Full-screen character conversation. Indicators remain separate from character animation.
-void drawConversation(rain::St s, bool micOpen, float mouth = 0, float level = 0) {
+constexpr int BUBBLE_TEXT_W = 254;
+void drawConversation(rain::St s, bool micOpen, float mouth, float level,
+                      const String *line1, const String *line2, const spoken::Cue *captionCue) {
   const uint32_t now = millis();
   cv.fillSprite(C_BG);
   const int w = cv.width(), h = cv.height();
@@ -490,9 +495,27 @@ void drawConversation(rain::St s, bool micOpen, float mouth = 0, float level = 0
                          px(12 + 2 * strength), px(3), 0xFD0E);
     }
   }
+  if (line1 && line1->length()) {
+    const int top = h / 2 + px(71);
+    cv.fillTriangle(x - px(11), top + px(2), x + px(8), top + px(2), x - px(7), top - px(9), 0xFF9C);
+    cv.fillRoundRect(x - px(139), top, px(278), px(65), px(14), 0xFF9C);
+    cv.setTextDatum(middle_center);
+    cv.setTextColor(0x18E8);
+    cv.setFont(&fonts::lgfxJapanGothicP_24);
+    const bool two = line2 && line2->length();
+    cv.drawString(fitLine(*line1, px(BUBBLE_TEXT_W)), x, top + px(two ? 19 : 32));
+    if (two) cv.drawString(fitLine(*line2, px(BUBBLE_TEXT_W)), x, top + px(46));
+  }
   const int stopY = h / 2 + px(167);
   cv.fillRoundRect(x - px(52), stopY - px(25), px(104), px(50), px(21), 0x392E);
   cv.fillRoundRect(x - px(10), stopY - px(10), px(20), px(20), px(3), C_FG);
+  // Drawing text takes time. If the currently submitted chunk ended while
+  // composing the canvas, replace this frame before it ever reaches the LCD.
+  // The next chunk cannot be submitted until this synchronous draw returns.
+  if (line1 && captionCue && !captionCue->visible(millis(), M5.Speaker.isPlaying(0))) {
+    drawConversation(rain::St::Think, micOpen, 0, level);
+    return;
+  }
   present();
   frameDone(now);
 }
@@ -1568,6 +1591,8 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
   bool stop = false;
   const int16_t *shown = nullptr;   // 口パクが見ている区切り（鳴らしている最中だけ）
   size_t shownN = 0;
+  uint32_t shownRate = 0;
+  spoken::Cue cue;
   uint32_t playAt = 0, lastFrame = 0;
   int doneChunks = 0;
   Subtitle sub;           // 鳴らしている区切りの字幕
@@ -1593,14 +1618,19 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     if ((rainUi || plainUi) && millis() - lastFrame >= 66) {
       lastFrame = millis();
       float open = 0, frac = 0;
-      if (shown) {
+      const bool playing = shown && M5.Speaker.isPlaying(0);
+      if (shown && (!conversationRunning || playing)) {
         uint32_t el = millis() - playAt;
-        open = rain::openness(shown, shownN, rate, el > 70 ? el - 70 : 0);   // 出力の遅れぶん少し前を見る
-        frac = rate && shownN ? (float)el / (shownN * 1000.0f / rate) : 0;      // この区切りの再生の進み
+        open = rain::openness(shown, shownN, shownRate, el > 70 ? el - 70 : 0);   // 出力の遅れぶん少し前を見る
+        frac = shownRate && shownN ? (float)el / (shownN * 1000.0f / shownRate) : 0;      // この区切りの再生の進み
       }
       int page = shown && sub.pages() ? sub.pageAt(frac) : 0;
       if (conversationRunning) {
-        drawConversation(shown ? rain::St::Speak : rain::St::Think, false, open, 0);
+        const bool captionNow = sub.pages() && cue.visible(lastFrame, playing);
+        const int currentPage = captionNow ? sub.pageAt(cue.progress(lastFrame)) : 0;
+        drawConversation(playing ? rain::St::Speak : rain::St::Think, false, open, 0,
+                         captionNow ? &sub.line(currentPage, 0) : nullptr,
+                         captionNow ? &sub.line(currentPage, 1) : nullptr, captionNow ? &cue : nullptr);
       } else if (rainUi) {
         float prog = total > 0 ? (float)doneChunks / total : 0;
         if (shown && sub.pages())
@@ -1627,8 +1657,11 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     sub.pageEnd.clear();
     sub.total = 0;
     plainPage = -1;
-    if (conversationRunning || !(rainUi || plainUi) || !text.length()) return;
-    if (rainUi) {
+    if (!(rainUi || plainUi) || !text.length()) return;
+    if (conversationRunning) {
+      cv.setFont(&fonts::lgfxJapanGothicP_24);
+      buildSubtitle(sub, text, BUBBLE_TEXT_W - 24, BUBBLE_TEXT_W - 24);
+    } else if (rainUi) {
       cv.setFont(&fonts::lgfxJapanGothicP_16);
       buildSubtitle(sub, text, subtitleWidth1(), subtitleWidth2());
     } else {
@@ -1643,18 +1676,28 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     logErr("読み上げの取得に失敗: " + err);
   }
   for (int i = 0; i < total && cur && !stop; i++) {
-    M5.Speaker.playRaw(cur, curN, rate, false, 1, 0, true);
+    if (conversationRunning) layout(curText);
+    if (!M5.Speaker.playRaw(cur, curN, rate, false, 1, 0, true)) {
+      dg.playOk = 0;
+      logErr("スピーカーの再生を開始できません");
+      if (conversationRunning) drawConversation(rain::St::Error, false, 0, 0);
+      break;
+    }
     shown = cur;
     shownN = curN;
+    shownRate = rate;
     playAt = millis();
-    layout(curText);
+    if (conversationRunning) cue.start(cur, curN, shownRate, playAt);
+    else layout(curText);
     doneChunks = i;
     int16_t *next = nullptr;
     size_t nextN = 0;
+    uint32_t nextRate = rate;
+    int nextTotal = total;
     nextText = "";
     dg.playChunksOk++;
     if (i + 1 < total) {
-      bg([&] { next = fetch(i + 1, nextN, rate, total, err, nextText); });
+      bg([&] { next = fetch(i + 1, nextN, nextRate, nextTotal, err, nextText); });
       if (!next) {
         dg.playOk = 0;   // 次の区切りを取れず途切れる
         logErr("読み上げが途切れました: " + err);
@@ -1664,9 +1707,14 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     while (M5.Speaker.isPlaying() && !stop) pump();
     if (stop) M5.Speaker.stop();
     shown = nullptr;
+    cue = {};
+    if (conversationRunning && !stop)
+      drawConversation(dg.playOk ? rain::St::Think : rain::St::Error, false, 0, 0);
     free(cur);
     cur = next;
     curN = nextN;
+    rate = nextRate;
+    total = nextTotal;
     curText = nextText;
   }
   if (cur) free(cur);

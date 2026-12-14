@@ -53,7 +53,8 @@ bool talkRequestedByButton = false;
 bool conversationActive = false;
 bool conversationRunning = false;  // keep the text-free rendering until an in-flight request returns
 void drawConversation(rain::St s, bool micOpen, float mouth, float level,
-                      const String *line1 = nullptr, const String *line2 = nullptr);
+                      const String *line1 = nullptr, const String *line2 = nullptr,
+                      const spoken::Cue *captionCue = nullptr);
 bool conversationStop();
 bool talkCancelled = false;   // 録音の途中で A+B（設定を開く操作）になった: 送らずにやめる
 
@@ -472,7 +473,7 @@ void drawTalkScreen(rain::St s, const String &title, uint16_t color, const Strin
 // Full-screen character conversation. Indicators remain separate from character animation.
 constexpr int BUBBLE_TEXT_W = 254;
 void drawConversation(rain::St s, bool micOpen, float mouth, float level,
-                      const String *line1, const String *line2) {
+                      const String *line1, const String *line2, const spoken::Cue *captionCue) {
   const uint32_t now = millis();
   cv.fillSprite(C_BG);
   const int w = cv.width(), h = cv.height();
@@ -508,6 +509,13 @@ void drawConversation(rain::St s, bool micOpen, float mouth, float level,
   const int stopY = h / 2 + px(167);
   cv.fillRoundRect(x - px(52), stopY - px(25), px(104), px(50), px(21), 0x392E);
   cv.fillRoundRect(x - px(10), stopY - px(10), px(20), px(20), px(3), C_FG);
+  // Drawing text takes time. If the currently submitted chunk ended while
+  // composing the canvas, replace this frame before it ever reaches the LCD.
+  // The next chunk cannot be submitted until this synchronous draw returns.
+  if (line1 && captionCue && !captionCue->visible(millis(), M5.Speaker.isPlaying(0))) {
+    drawConversation(rain::St::Think, micOpen, 0, level);
+    return;
+  }
   present();
   frameDone(now);
 }
@@ -1622,7 +1630,7 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
         const int currentPage = captionNow ? sub.pageAt(cue.progress(lastFrame)) : 0;
         drawConversation(playing ? rain::St::Speak : rain::St::Think, false, open, 0,
                          captionNow ? &sub.line(currentPage, 0) : nullptr,
-                         captionNow ? &sub.line(currentPage, 1) : nullptr);
+                         captionNow ? &sub.line(currentPage, 1) : nullptr, captionNow ? &cue : nullptr);
       } else if (rainUi) {
         float prog = total > 0 ? (float)doneChunks / total : 0;
         if (shown && sub.pages())

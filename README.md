@@ -40,6 +40,19 @@ CoreS3 は共通画面を縦横比そのままで中央へ縮小します（描�
 
 版は `platformio.ini` の `FW_VERSION`。shim（`shim/`）の正本は M5BootLoader の `shim/` で、まるごと写す（ここでは直さない）。試しの命令（USB シリアル）は `docs/design.md` 18.6。
 
+## ControlDeck の目録用のローカル準備
+
+対応版の M5BootLoader で作った機種別 ELF を、公開せずに検査・まとめる例:
+
+```sh
+python3 tools/package_m5os.py --version 0.6.0 --elf-dir <ELF の出力先> --out <空の新しい出力先>
+```
+
+同じ正式 Release 用に検証済みの StopWatch レガシー版を残す場合だけ
+`--stopwatch-legacy-bin <その .bin>` を追加。CoreS3 にレガシー像を合成しない。
+準備した `manifest.json` と機種ごとのファイルは、実機確認と関連 PR の取込後にだけ正式 Release の資産へ添える。
+本体の配布先は ControlDeck の登録済み GitHub リポジトリ。機器は ControlDeck の目録から取り寄せ、CoreS3 は SD 優先、StopWatch は内蔵 FAT に置いて起動する（保存しない起動は別案）。
+
 ## 元に戻す
 
 出荷時の 16MB の写しは ControlDeck の `data/backups/m5-stopwatch-20261205/`（`restore.sh` と `SHA256SUMS`。リポジトリには入れていない）。

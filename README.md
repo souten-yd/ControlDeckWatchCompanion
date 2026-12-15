@@ -23,8 +23,7 @@ ControlDeck 本体（サーバー側の口 `/api/v1/companion/device/*`）は [s
 ## ビルド
 
 ```sh
-# ELF（機器へ入れる物）。M5BootLoader の checkout で。OS のライブラリに無い記号があれば止まる
-tools/build_apps.sh companion <この checkout> stopwatch <出力先>
+# CoreS3 配布用 ELF。M5BootLoader の checkout で。OS のライブラリに無い記号があれば止まる
 tools/build_apps.sh companion <この checkout> cores3 <出力先>
 # 配置は M5BootLoader AGENTS.md 2章を確認した上で、機器と同じ機種の ELF を選ぶ。
 # CoreS3: 対応 M5OS の SD を使う。既存設定とアプリは上書きしない。
@@ -43,17 +42,17 @@ CoreS3 は共通画面を縦横比そのままで中央へ縮小します（描�
 
 ## ControlDeck の目録用のローカル準備
 
-対応版の M5BootLoader で作った機種別 ELF を、公開せずに検査・まとめる例:
+対応版の M5BootLoader で作った CoreS3 用 ELF を、公開せずに検査・まとめる例:
 
 ```sh
 python3 tools/package_m5os.py --version 0.6.0 --elf-dir <ELF の出力先> --out <空の新しい出力先>
 ```
 
-公開用は `manifest.json` と機種別 ELF 2 本だけです。レガシーの `.bin`、工場用イメージ、Actions のビルド出力は添えません。タグでは公開されません。
+公開用は `manifest.json` と `companion-cores3.elf` だけです。レガシーの `.bin`、工場用イメージ、Actions のビルド出力は添えません。タグでは公開されません。
 手順と確認条件は [M5OS Release の手順](docs/release-m5os.md) を参照してください。
 
 ControlDeck の M5OS 用目録に対応する構成では CoreS3 の SD 保存から起動できます。
-StopWatch 向け ELF の公開は、設定やアプリを内蔵ストレージへ書かずに起動できる保証ではありません。
+StopWatch は正式 Release と目録配布の対象外です。StopWatch のビルドは開発時の確認に限り、通常 ELF や BIN は公開しません。
 Wi-Fi で取得した ELF を RAM だけで起動する経路は別の検証が必要です。StopWatch でインストールや本体更新は行わないでください。
 
 ## 元に戻す

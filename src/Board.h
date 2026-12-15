@@ -11,6 +11,10 @@ struct Rect {
 };
 namespace landscape {
 constexpr int width = 320, height = 240;
+constexpr Rect sidePanel{240, 0, 80, 240};
+constexpr Rect sidePrimary{244, 67, 72, 48};
+constexpr Rect sideSecondary{244, 126, 72, 48};
+constexpr int auxiliaryOffset = 1000;
 constexpr Rect status{184, 18, 122, 132};
 constexpr Rect caption{14, 154, 292, 68};
 constexpr Rect stop{193, 96, 104, 44};

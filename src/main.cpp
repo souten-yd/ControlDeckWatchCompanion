@@ -43,6 +43,9 @@ bool wideReady = false;
 board::Viewport viewport = board::fit(W, W);
 bool touchInViewport = false;
 Mode mode = Mode::Idle;
+bool wideWorkspace() {
+  return wideReady && (mode == Mode::Idle || mode == Mode::Menu || mode == Mode::Setup);
+}
 net::Status st;
 struct Msg { String role, text; };
 Msg msgs[MAX_MSGS];
@@ -295,6 +298,17 @@ m5::touch_detail_t touchNow() {
       lx = sx; ly = sy;
       return board::Rect{0, 0, board::landscape::width, board::landscape::height}.contains(sx, sy);
     }
+    if (wideWorkspace()) {
+      using namespace board::landscape;
+      if (sidePanel.contains(sx, sy)) {
+        lx = auxiliaryOffset + sx; ly = sy;
+        return true;
+      }
+      const auto pane = board::fit(height, height);
+      lx = constrain(pane.logicalX(sx), 0, W - 1);
+      ly = constrain(pane.logicalY(sy), 0, W - 1);
+      return pane.contains(sx, sy);
+    }
     const bool inside = viewport.contains(sx, sy);
     lx = constrain(viewport.logicalX(sx), 0, W - 1);
     ly = constrain(viewport.logicalY(sy), 0, W - 1);
@@ -314,7 +328,25 @@ uint32_t lastPushMs = 0;
 void present() {
   uint32_t t0 = millis();
   M5.Display.startWrite();
-  if (!board::coreS3) cv.pushSprite(0, 0);
+  if (wideWorkspace()) {
+    using namespace board::landscape;
+    wide.fillSprite(C_BG);
+    constexpr float scale = float(height) / W;
+    cv.pushRotateZoom(&wide, height / 2.0f, height / 2.0f, 0, scale, scale);
+    wide.fillRect(sidePanel.x, 0, sidePanel.w, height, 0x212D);
+    wide.setTextDatum(middle_center);
+    wide.setFont(&fonts::lgfxJapanGothicP_20);
+    wide.setTextColor(0xB59F);
+    wide.drawString(mode == Mode::Setup ? "登録" : "こむぎ", 280, 37);
+    const auto button = [](board::Rect r, const char *text) {
+      wide.fillRoundRect(r.x, r.y, r.w, r.h, 8, 0x392E);
+      wide.setTextColor(C_FG);
+      wide.drawString(text, r.x + r.w / 2, r.y + r.h / 2);
+    };
+    button(sidePrimary, mode == Mode::Menu ? "閉じる" : "設定");
+    button(sideSecondary, "ホーム");
+    wide.pushSprite(0, 0);
+  } else if (!board::coreS3) cv.pushSprite(0, 0);
   else cv.pushRotateZoom(viewport.left + viewport.side / 2.0f, viewport.top + viewport.side / 2.0f,
                          0, viewport.zoom(), viewport.zoom());
   M5.Display.endWrite();
@@ -2431,7 +2463,7 @@ const char *modeName() {
 
 // いま送ってある面（cv）を USB へ送る。M5BootLoader の tools/shot2png.py <記録> <png> で絵にする
 void shotOut() {
-  M5Canvas &visible = (wideReady && conversationRunning) ? wide : cv;
+  M5Canvas &visible = (wideReady && (conversationRunning || wideWorkspace())) ? wide : cv;
   const uint8_t *px = (const uint8_t *)visible.getBuffer();
   const int w = visible.width(), h = visible.height();
   if (!px || w < 1 || h < 1) {
@@ -2487,6 +2519,15 @@ void testLine(char *ln) {
       launcher::touchFix(x, y);
       if (wideReady && conversationRunning) {
         if (!board::Rect{0, 0, board::landscape::width, board::landscape::height}.contains(x, y)) return;
+      } else if (wideWorkspace()) {
+        using namespace board::landscape;
+        if (sidePanel.contains(x, y)) x += auxiliaryOffset;
+        else {
+          const auto pane = board::fit(height, height);
+          if (!pane.contains(x,y)) return;
+          x = pane.logicalX(x);
+          y = pane.logicalY(y);
+        }
       } else {
         if (!viewport.contains(x, y)) return;
         x = viewport.logicalX(x);
@@ -2662,6 +2703,25 @@ void loop() {
     return;
   }
   if (launcher::settingsKeysHeld()) {   // 2 つのキーを押している間は、単独のキーの操作（話し始め・戻る）を動かさない
+    delay(10);
+    return;
+  }
+
+  if (wideWorkspace() && (t.state != m5::touch_state_t::none) &&
+      (t.x >= board::landscape::auxiliaryOffset ||
+                          t.base_x >= board::landscape::auxiliaryOffset)) {
+    using namespace board::landscape;
+    if (t.wasClicked() && t.base_x >= auxiliaryOffset && t.x >= auxiliaryOffset) {
+      const int x = t.x - auxiliaryOffset, base = t.base_x - auxiliaryOffset;
+      if (sidePrimary.contains(x, t.y) && sidePrimary.contains(base, t.base_y)) {
+        if (mode == Mode::Menu) goIdle();
+        else openMenu();
+        show();
+      } else if (sideSecondary.contains(x, t.y) && sideSecondary.contains(base, t.base_y)) {
+        backToHome();
+      }
+    }
+    powerTick();
     delay(10);
     return;
   }

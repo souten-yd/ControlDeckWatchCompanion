@@ -17,4 +17,8 @@ static_assert(wide::stop.h >= 44 && wide::stop.w >= 44);
 static_assert(wide::caption.y > wide::stop.y + wide::stop.h);
 static_assert(wide::caption.x + wide::caption.w <= wide::width);
 static_assert(wide::caption.y + wide::caption.h <= wide::height);
+static_assert(wide::sidePanel.contains(240, 0) && wide::sidePanel.contains(319, 239));
+static_assert(!wide::sidePanel.contains(239, 90));
+static_assert(wide::sidePrimary.h >= 44 && wide::sideSecondary.h >= 44);
+static_assert(!wide::sidePrimary.contains(280, 130));
 int main() {}

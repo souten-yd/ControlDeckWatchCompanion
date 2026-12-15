@@ -9,4 +9,12 @@ static_assert(!core.contains(39, 120) && !core.contains(280, 120));
 static_assert(core.contains(40, 0) && core.contains(279, 239));
 static_assert(core.logicalX(160) == 233 && core.logicalY(120) == 233);
 static_assert(core.logicalX(40) == 0 && core.logicalX(279) < board::logicalSize);
+namespace wide = board::landscape;
+static_assert(wide::width == 320 && wide::height == 240);
+static_assert(wide::stop.contains(193, 96) && wide::stop.contains(296, 139));
+static_assert(!wide::stop.contains(192, 96) && !wide::stop.contains(297, 139));
+static_assert(wide::stop.h >= 44 && wide::stop.w >= 44);
+static_assert(wide::caption.y > wide::stop.y + wide::stop.h);
+static_assert(wide::caption.x + wide::caption.w <= wide::width);
+static_assert(wide::caption.y + wide::caption.h <= wide::height);
 int main() {}

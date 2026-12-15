@@ -38,6 +38,8 @@ enum class Mode { Idle, Reader, Setup, News, Map, MapList, Approve, Menu };
 
 Settings cfg;
 M5Canvas cv(&M5.Display);
+M5Canvas wide(&M5.Display);
+bool wideReady = false;
 board::Viewport viewport = board::fit(W, W);
 bool touchInViewport = false;
 Mode mode = Mode::Idle;
@@ -289,6 +291,10 @@ m5::touch_detail_t touchNow() {
   m5::touch_detail_t t = M5.Touch.getDetail();
   auto logical = [](int sx, int sy, int16_t &lx, int16_t &ly) {
     launcher::touchFix(sx, sy);
+    if (wideReady && conversationRunning) {
+      lx = sx; ly = sy;
+      return board::Rect{0, 0, board::landscape::width, board::landscape::height}.contains(sx, sy);
+    }
     const bool inside = viewport.contains(sx, sy);
     lx = constrain(viewport.logicalX(sx), 0, W - 1);
     ly = constrain(viewport.logicalY(sy), 0, W - 1);
@@ -475,6 +481,46 @@ constexpr int BUBBLE_TEXT_W = 254;
 void drawConversation(rain::St s, bool micOpen, float mouth, float level,
                       const String *line1, const String *line2, const spoken::Cue *captionCue) {
   const uint32_t now = millis();
+  if (wideReady) {
+    using namespace board::landscape;
+    wide.fillSprite(C_BG);
+    wide.fillRoundRect(14, 18, 158, 132, 12, 0x212D);
+    wide.fillRoundRect(status.x, status.y, status.w, status.h, 12, 0x212D);
+    mascot::draw(wide, mascotWidth, mascotHeight, s, now, mouth, rain::eyesClosed(now));
+    wide.setTextDatum(middle_center);
+    wide.setFont(&fonts::lgfxJapanGothicP_24);
+    wide.setTextColor(micOpen ? 0xFDD1 : 0xB59F);
+    const char *label = micOpen ? "聞いています" : s == rain::St::Speak ? "話しています" :
+                        s == rain::St::Error ? "通信エラー" : "考えています";
+    wide.drawString(label, 245, 49);
+    if (micOpen) {
+      wide.fillRoundRect(203, 70, 84, 6, 3, 0x4A49);
+      const int strength = constrain(int(level * 84), 0, 84);
+      if (strength > 0) wide.fillRoundRect(203, 70, strength, 6, 3, 0xFDD1);
+    }
+    wide.fillRoundRect(stop.x, stop.y, stop.w, stop.h, 10, 0x392E);
+    wide.setTextColor(C_FG);
+    wide.drawString("停止", 245, 118);
+    if (line1 && line1->length()) {
+      wide.fillTriangle(80, 155, 96, 155, 86, 145, 0xFF9C);
+      wide.fillRoundRect(caption.x, caption.y, caption.w, caption.h, 12, 0xFF9C);
+      wide.setTextColor(0x18E8);
+      const bool two = line2 && line2->length();
+      wide.drawString(fitLine(*line1, caption.w - 20), 160, two ? 174 : 188);
+      if (two) wide.drawString(fitLine(*line2, caption.w - 20), 160, 201);
+    }
+    if (line1 && captionCue && !captionCue->visible(millis(), M5.Speaker.isPlaying(0))) {
+      drawConversation(rain::St::Think, micOpen, 0, level);
+      return;
+    }
+    const uint32_t t0 = millis();
+    M5.Display.startWrite();
+    wide.pushSprite(0, 0);
+    M5.Display.endWrite();
+    lastPushMs = millis() - t0;
+    frameDone(now);
+    return;
+  }
   cv.fillSprite(C_BG);
   const int w = cv.width(), h = cv.height();
   const int side = min(w, h);
@@ -1770,7 +1816,8 @@ void handleReply(const net::Reply &r) {
 bool conversationStop() {
   const auto t = touchNow();
   if (M5.BtnB.wasPressed() || M5.BtnPWR.wasClicked()
-       || (t.wasClicked() && t.x >= 171 && t.x <= 295 && t.y >= 350 && t.y <= 445)) {
+       || (t.wasClicked() && (wideReady ? board::landscape::stop.contains(t.x, t.y) :
+                           (t.x >= 171 && t.x <= 295 && t.y >= 350 && t.y <= 445)))) {
     conversationActive = false;
   }
   return !conversationActive;
@@ -2384,8 +2431,9 @@ const char *modeName() {
 
 // いま送ってある面（cv）を USB へ送る。M5BootLoader の tools/shot2png.py <記録> <png> で絵にする
 void shotOut() {
-  const uint8_t *px = (const uint8_t *)cv.getBuffer();
-  const int w = cv.width(), h = cv.height();
+  M5Canvas &visible = (wideReady && conversationRunning) ? wide : cv;
+  const uint8_t *px = (const uint8_t *)visible.getBuffer();
+  const int w = visible.width(), h = visible.height();
   if (!px || w < 1 || h < 1) {
     Serial.println("T SHOT ERR nobuf");
     return;
@@ -2437,9 +2485,13 @@ void testLine(char *ln) {
   } else if (sscanf(ln, "t %11s %d %d", b, &x, &y) == 3 && (!strcmp(b, "tap") || !strcmp(b, "rawtap"))) {
     if (!strcmp(b, "rawtap")) {
       launcher::touchFix(x, y);
-      if (!viewport.contains(x, y)) return;
-      x = viewport.logicalX(x);
-      y = viewport.logicalY(y);
+      if (wideReady && conversationRunning) {
+        if (!board::Rect{0, 0, board::landscape::width, board::landscape::height}.contains(x, y)) return;
+      } else {
+        if (!viewport.contains(x, y)) return;
+        x = viewport.logicalX(x);
+        y = viewport.logicalY(y);
+      }
     }
     launcher::vtap(x, y);
     Serial.printf("T OK tap %d %d\n", x, y);
@@ -2540,6 +2592,12 @@ void setup() {
   }
   M5.Display.fillScreen(0);
   cv.setPivot(CX, CY);
+  if (board::coreS3 && M5.Display.width() == board::landscape::width &&
+      M5.Display.height() == board::landscape::height) {
+    wide.setColorDepth(16);
+    wide.setPsram(true);
+    wideReady = wide.createSprite(board::landscape::width, board::landscape::height) != nullptr;
+  }
   psramSelfTest();
   if (!rain::begin()) logErr("相棒の絵を読めません（文字の画面になります）");
   readCoredump();

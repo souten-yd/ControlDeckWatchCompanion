@@ -3,6 +3,19 @@
 // Shared 466×466 UI, mapped without cropping onto the physical panel.
 namespace board {
 constexpr int logicalSize = 466;
+struct Rect {
+  int x, y, w, h;
+  constexpr bool contains(int px, int py) const {
+    return px >= x && px < x + w && py >= y && py < y + h;
+  }
+};
+namespace landscape {
+constexpr int width = 320, height = 240;
+constexpr Rect status{184, 18, 122, 132};
+constexpr Rect caption{14, 154, 292, 68};
+constexpr Rect stop{193, 96, 104, 44};
+constexpr int mascotWidth = 184, mascotHeight = 206;
+}  // namespace landscape
 #if defined(BOARD_CORES3)
 constexpr bool coreS3 = true;
 constexpr char id[] = "cores3";

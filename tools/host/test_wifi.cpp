@@ -81,8 +81,19 @@ static void defaultsWhenEmpty() {
   reset();
   Settings s;
   store::load(s);
-  assert(s.volume == 200 && s.bright == 4 && s.rain == 2 && s.talkView == 1 && s.tzMin == 540 && !s.ready());
+  assert(s.volume == 200 && s.bright == 4 && s.rain == 3 && s.talkView == 1 && s.tzMin == 540 && !s.ready());
   assert(writesTo("companion") == 0);   // 読んだだけでは書かない
+}
+
+static void preservesSavedMascotChoices() {
+  for (unsigned choice = 0; choice <= 3; ++choice) {
+    reset();
+    FakeNvs::db()["companion"] = {{"vol", "200"}, {"buddy", std::to_string(choice)}};
+    Settings s;
+    store::load(s);
+    assert(s.rain == choice);
+    assert(writesTo("companion") == 0);
+  }
 }
 
 static void wifiPick() {
@@ -113,6 +124,7 @@ int main() {
   neverWritesOsNamespaces();
   migratesOldSettingsOnce();
   defaultsWhenEmpty();
+  preservesSavedMascotChoices();
   wifiPick();
   reasonWords();
   puts("ok");

@@ -1,10 +1,9 @@
 name: build
 
-# タグ v* で Release の資産を作る（companion-launcher.bin・manifest.json・launcher-factory.bin）。
-# push（main）・PR・手動ではビルドと大きさの確認だけ（Release へは出さない）。docs/design.md「Release の CI」。
+# Build/size checks only. M5OS release assets are packaged explicitly after review.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -13,11 +12,11 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   firmware:
-    name: Firmware (PlatformIO, M5Stack StopWatch)
+    name: Firmware (PlatformIO, StopWatch / CoreS3)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,53 +46,24 @@ jobs:
       - name: Host tests (settings / Wi-Fi)
         run: |
           g++ -std=c++17 -Wall -Itools/host/fake -Isrc -Ishim tools/host/test_wifi.cpp -o /tmp/test_wifi && /tmp/test_wifi
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_board.cpp -o /tmp/test_board && /tmp/test_board
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_conversation_vad.cpp -o /tmp/test_conversation_vad && /tmp/test_conversation_vad
 
-      # 本体の版（M5OS の ELF と同じソースのふつうの像。機器へ入れる ELF は M5BootLoader の tools/build_apps.sh で作る）。版はタグから（v を除く）。タグでなければ 0.0.0-<sha>。
-      # ini の -DFW_VERSION より PLATFORMIO_BUILD_FLAGS の方が後に効く（再定義の警告は出る）
-      - name: Build (companion for launcher)
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_spoken_cue.cpp -o /tmp/test_spoken_cue && /tmp/test_spoken_cue
+
+      # The legacy image targets are CI compatibility/size checks, not release assets.
+      - name: Build and check both application images
         run: |
-          VER="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VER="0.0.0-${GITHUB_SHA::7}"; fi
-          PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\\\"${VER}\\\"" pio run -e m5-stopwatch-launcher
-          mkdir -p release
-          cp .pio/build/m5-stopwatch-launcher/firmware.bin release/companion-launcher.bin
-          SIZE=$(stat -c %s release/companion-launcher.bin)
-          SHA=$(sha256sum release/companion-launcher.bin | cut -d' ' -f1)
-          printf '{"id":"companion","version":"%s","size":%s,"sha256":"%s"}\n' "$VER" "$SIZE" "$SHA" > release/manifest.json
-          cat release/manifest.json
-          # 1 面は 4MB（partitions/launcher_16MB.csv）。超えたら失敗
-          test "$SIZE" -le 4194304
+          pio run -e m5-stopwatch-launcher -e m5-cores3-launcher
+          for board in m5-stopwatch-launcher m5-cores3-launcher; do
+            SIZE=$(stat -c %s ".pio/build/$board/firmware.bin")
+            echo "$board: $SIZE bytes"
+            test "$SIZE" -le 4194304
+          done
 
-      # ランチャー本体と、USB で最初に 1 回入れる人向けの 1 枚の画像（ランチャー＋コンパニオン）。目録（manifest）には載せない
-      - name: Build (launcher)
+      - name: Build and check legacy launcher only
         run: |
           pio run -d launcher
-          LSIZE=$(stat -c %s launcher/.pio/build/launcher/firmware.bin)
-          echo "launcher firmware: $LSIZE"
-          test "$LSIZE" -le 2883584   # ランチャーの区画は 0x20000 から 0x2C0000（2.75MB）
-          cd launcher
-          PYTHON="$HOME/.platformio/penv/bin/python" bash tools/make-factory-image.sh -b .pio/build/launcher \
-            -a ota_0=../release/companion-launcher.bin -o ../release/launcher-factory.bin
-          cd ..
-          ls -l release
-
-      - name: Size report
-        run: |
-          ls -l release
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: companion-firmware-${{ github.sha }}
-          path: |
-            release/
-          if-no-files-found: error
-
-      - name: Publish Release assets (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            release/companion-launcher.bin
-            release/manifest.json
-            release/launcher-factory.bin
+          SIZE=$(stat -c %s launcher/.pio/build/launcher/firmware.bin)
+          echo "launcher: $SIZE bytes"
+          test "$SIZE" -le 2883584

@@ -337,7 +337,10 @@ A ボタン・画面の長押しの「押して話す」はどの画面でも変
 
 ## 14. 0.5.2（Release の CI・画面の写しが届かない件・下の文字）
 
-### 14.1 Release の CI（`.github/workflows/build.yml`）
+### 14.1 Release の CI（0.5.2 当時）
+
+この節は旧版の記録です。現行 CI は公開しません。M5OS 専用の [Release 手順](release-m5os.md) を使います。
+
 - 作りは ChaosWatch の build.yml と同じ（actions/checkout@v4・setup-python@v5・actions/cache@v4・pioarduino の PlatformIO core・upload-artifact@v4・softprops/action-gh-release@v2）。push のタグ `v*`・PR・手動で走る。PR・手動はビルドと大きさの確認だけ。
 - 手順: ①`pio run -e m5-stopwatch`（単体）②ランチャー用のコンパニオン `pio run -e m5-stopwatch-launcher`。版は `PLATFORMIO_BUILD_FLAGS="-DFW_VERSION=\"<タグから v を除いた版>\""`（platformio.ini の `-DFW_VERSION` より後に効く。再定義の警告は出る）。`companion-launcher.bin`（＝そのビルドの firmware.bin）と `manifest.json`（`{"id":"companion","version":…,"size":…,"sha256":…}`）を作り、**4MB（4194304）を超えたら失敗**。③ランチャー本体 `pio run -d launcher`（区画 2.75MB 以内を確認）と `launcher/tools/make-factory-image.sh`（ランチャー＋ota_0 にコンパニオン）で `launcher-factory.bin`（USB で最初に入れる人向け。目録には載せない）。
 - タグのときだけ Release の資産に `companion-launcher.bin`・`manifest.json`・`launcher-factory.bin` を付ける。ControlDeck の取り込み（backend/app/companion/apps.py）は manifest の `id` と `<id>-launcher.bin` で選ぶ。

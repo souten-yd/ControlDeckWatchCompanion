@@ -18,7 +18,7 @@ ControlDeck 本体（サーバー側の口 `/api/v1/companion/device/*`）は [s
 機器は M5OS（[souten-yd/M5BootLoader](https://github.com/souten-yd/M5BootLoader)）で動き、コンパニオンはその上の ELF アプリ（0.6.0〜）。
 
 - **Wi-Fi・ControlDeck の住所・鍵は OS が持つ**。登録は OS のホームで、ControlDeck の 設定 › アカウント › コンパニオン機器 ›「USB でつないで登録」。アプリは読むだけで、自分のアクセスポイント・設定ページは持たない。未登録で起動すると登録の案内が出る。
-- **更新は OS の目録から**（自分の OTA は持たない）。
+- アプリ自身には OTA 機能がありません。配布には M5OS 用目録（`kind=m5os`）に対応した OS とサーバーが必要です。
 
 ## ビルド
 
@@ -27,7 +27,8 @@ ControlDeck 本体（サーバー側の口 `/api/v1/companion/device/*`）は [s
 tools/build_apps.sh companion <この checkout> stopwatch <出力先>
 tools/build_apps.sh companion <この checkout> cores3 <出力先>
 # 配置は M5BootLoader AGENTS.md 2章を確認した上で、機器と同じ機種の ELF を選ぶ。
-# StopWatch: 本体 FAT、CoreS3: SD 優先。既存設定とアプリは上書きしない。
+# CoreS3: 対応 M5OS の SD を使う。既存設定とアプリは上書きしない。
+# StopWatch: 本体ストレージへ入れない。無保存起動が実機で検証されるまでは起動しない。
 
 # 本体の版（同じソースのふつうの像。溢れとビルドの確認用。`pio run -t upload` はしない）
 pio run -e m5-stopwatch-launcher -e m5-cores3-launcher
@@ -48,10 +49,12 @@ CoreS3 は共通画面を縦横比そのままで中央へ縮小します（描�
 python3 tools/package_m5os.py --version 0.6.0 --elf-dir <ELF の出力先> --out <空の新しい出力先>
 ```
 
-同じ正式 Release 用に検証済みの StopWatch レガシー版を残す場合だけ
-`--stopwatch-legacy-bin <その .bin>` を追加。CoreS3 にレガシー像を合成しない。
-準備した `manifest.json` と機種ごとのファイルは、実機確認と関連 PR の取込後にだけ正式 Release の資産へ添える。
-本体の配布先は ControlDeck の登録済み GitHub リポジトリ。機器は ControlDeck の目録から取り寄せ、CoreS3 は SD 優先、StopWatch は内蔵 FAT に置いて起動する（保存しない起動は別案）。
+公開用は `manifest.json` と機種別 ELF 2 本だけです。レガシーの `.bin`、工場用イメージ、Actions のビルド出力は添えません。タグでは公開されません。
+手順と確認条件は [M5OS Release の手順](docs/release-m5os.md) を参照してください。
+
+ControlDeck の M5OS 用目録に対応する構成では CoreS3 の SD 保存から起動できます。
+StopWatch 向け ELF の公開は、設定やアプリを内蔵ストレージへ書かずに起動できる保証ではありません。
+Wi-Fi で取得した ELF を RAM だけで起動する経路は別の検証が必要です。StopWatch でインストールや本体更新は行わないでください。
 
 ## 元に戻す
 

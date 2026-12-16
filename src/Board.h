@@ -15,10 +15,12 @@ constexpr Rect sidePanel{240, 0, 80, 240};
 constexpr Rect sidePrimary{244, 67, 72, 48};
 constexpr Rect sideSecondary{244, 126, 72, 48};
 constexpr int auxiliaryOffset = 1000;
-constexpr Rect status{184, 18, 122, 132};
-constexpr Rect caption{14, 154, 292, 68};
-constexpr Rect stop{193, 96, 104, 44};
-constexpr int mascotWidth = 184, mascotHeight = 206;
+constexpr int stageX = 120, stageY = 90, stageRadius = 65, mascotSize = 198;
+constexpr Rect status{240, 0, 80, 240};
+constexpr Rect caption{10, 166, 220, 58};
+constexpr Rect stop{246, 96, 68, 44};
+constexpr int captionWidth = caption.w - 24;
+constexpr bool supported(int w, int h) { return w == width && h == height; }
 }  // namespace landscape
 #if defined(BOARD_CORES3)
 constexpr bool coreS3 = true;

@@ -16,6 +16,7 @@
 #include "net.h"
 #include "rain.h"
 #include "mascot.h"
+#include "CoreS3Stage.h"
 #include "spoken_cue.h"
 // shim（正本は M5BootLoader の shim/。まるごと写した物で、ここでは直さない）
 #include "launcher_shim.h"    // 名乗り・戻る
@@ -432,15 +433,15 @@ void drawMarks(rain::St s, float level, uint32_t now) {
   }
 }
 
-String fitLine(const String &t, int maxW) {
+String fitLine(const String &t, int maxW, M5Canvas &surface = cv) {
   String out = t;
   out.replace("\n", " ");
-  if (cv.textWidth(out) <= maxW) return out;
+  if (surface.textWidth(out) <= maxW) return out;
   while (out.length() > 3) {
     int n = out.length() - 1;
     while (n > 0 && ((uint8_t)out[n] & 0xC0) == 0x80) n--;
     out.remove(n);
-    if (cv.textWidth(out + "…") <= maxW) break;
+    if (surface.textWidth(out + "…") <= maxW) break;
   }
   return out + "…";
 }
@@ -494,9 +495,96 @@ void drawSubtitle(const String &l1, const String &l2) {
   if (l2.length()) cv.drawString(fitLine(l2, capChord(SUBT_Y2, 16)), CX, SUBT_Y2);
 }
 
+void pushWideFrame(uint32_t began) {
+  const uint32_t t0 = millis();
+  M5.Display.startWrite();
+  wide.pushSprite(0, 0);
+  M5.Display.endWrite();
+  lastPushMs = millis() - t0;
+  frameDone(began);
+}
+
+void drawWideStage(rain::St state, uint32_t now, float mouth) {
+  using namespace board::landscape;
+  wide.fillSprite(C_BG);
+  wide.fillRect(status.x, status.y, status.w, status.h, 0x212D);
+  cores3stage::draw(wide, state, now, mouth, rain::eyesClosed(now));
+}
+
+void wideText(const String &text, int x, int y, int limit, uint16_t color) {
+  wide.setTextDatum(middle_center);
+  wide.setFont(&fonts::lgfxJapanGothicP_16);
+  wide.setTextColor(color);
+  if (text.length()) wide.drawString(fitLine(text, limit, wide), x, y);
+}
+
+void wideButton(board::Rect r, const String &text) {
+  wide.fillRoundRect(r.x, r.y, r.w, r.h, 8, 0x392E);
+  wideText(text, r.x + r.w / 2, r.y + r.h / 2, r.w - 6, C_FG);
+}
+
+void wideCaption(const String &line1, const String &line2) {
+  using namespace board::landscape;
+  wide.fillTriangle(stageX - 8, caption.y + 1, stageX + 8, caption.y + 1, stageX, caption.y - 8, 0xFF9C);
+  wide.fillRoundRect(caption.x, caption.y, caption.w, caption.h, 11, 0xFF9C);
+  wideText(line1, stageX, caption.y + (line2.length() ? 18 : 29), captionWidth, 0x18E8);
+  wideText(line2, stageX, caption.y + 40, captionWidth, 0x18E8);
+}
+
+void wideMeter(float level) {
+  const int strength = constrain(int(level * 54), 0, 54);
+  wide.fillRoundRect(253, 67, 54, 5, 2, 0x4A49);
+  if (strength > 0) wide.fillRoundRect(253, 67, strength, 5, 2, 0xFDD1);
+}
+
+const char *wideStatus(rain::St state, bool mic) {
+  using rain::St;
+  if (mic || state == St::Rec) return "聞き取り";
+  switch (state) {
+    case St::Asr: return "文字変換";
+    case St::Think: return "考え中";
+    case St::Speak: return "読み上げ";
+    case St::Happy: return "応答完了";
+    case St::Error: return "通信失敗";
+    case St::Approve: return "確認待ち";
+    default: return "待機中";
+  }
+}
+
+// Before either a status change or a playback transition, all CoreS3 frames
+// use the same stage. Neither the caption availability nor reply mode moves it.
+void drawWideTalk(rain::St state, bool mic, float mouth, float level,
+                  const String *line1, const String *line2, const spoken::Cue *cue,
+                  const String &detail, bool showStop, bool tapStops = false) {
+  const uint32_t now = millis();
+  drawWideStage(state, now, mouth);
+  wideText(wideStatus(state, mic), 280, 45, 72, mic ? 0xFDD1 : 0xB59F);
+  if (mic || state == rain::St::Rec) wideMeter(level);
+  if (showStop) wideButton(board::landscape::stop, "停止");
+  else if (tapStops) {
+    wideText("タップで", 280, 103, 72, C_FG);
+    wideText("停止", 280, 123, 72, C_FG);
+  }
+  if (line1 && line1->length()) {
+    wideCaption(*line1, line2 ? *line2 : String());
+    if (cue && !cue->visible(millis(), M5.Speaker.isPlaying(0))) {
+      drawWideTalk(rain::St::Think, mic, 0, level, nullptr, nullptr, nullptr, detail, showStop, tapStops);
+      return;
+    }
+  } else if (detail.length()) {
+    wideText(detail, board::landscape::stageX, 192, board::landscape::captionWidth, C_FG);
+  }
+  pushWideFrame(now);
+}
+
 // 会話の相棒の画面 1 コマ。prog: 輪の進み、level: 録音の音量、open: 読み上げの口の開き。
 // subtitle が真なら足元は字幕（title = 1 行目・sub = 2 行目）
 void drawTalkScreen(rain::St s, const String &title, uint16_t color, const String &sub, float prog, float level, float open, bool subtitle = false) {
+  if (wideReady && cfg.rain == 3) {
+    drawWideTalk(s, s == rain::St::Rec, open, level, subtitle ? &title : nullptr,
+                 subtitle ? &sub : nullptr, nullptr, subtitle ? String() : (sub.length() ? sub : title), false);
+    return;
+  }
   uint32_t t0 = millis();
   cv.fillSprite(C_BG);
   drawRing(s, prog, t0);
@@ -514,43 +602,7 @@ void drawConversation(rain::St s, bool micOpen, float mouth, float level,
                       const String *line1, const String *line2, const spoken::Cue *captionCue) {
   const uint32_t now = millis();
   if (wideReady) {
-    using namespace board::landscape;
-    wide.fillSprite(C_BG);
-    wide.fillRoundRect(14, 18, 158, 132, 12, 0x212D);
-    wide.fillRoundRect(status.x, status.y, status.w, status.h, 12, 0x212D);
-    mascot::draw(wide, mascotWidth, mascotHeight, s, now, mouth, rain::eyesClosed(now));
-    wide.setTextDatum(middle_center);
-    wide.setFont(&fonts::lgfxJapanGothicP_24);
-    wide.setTextColor(micOpen ? 0xFDD1 : 0xB59F);
-    const char *label = micOpen ? "聞いています" : s == rain::St::Speak ? "話しています" :
-                        s == rain::St::Error ? "通信エラー" : "考えています";
-    wide.drawString(label, 245, 49);
-    if (micOpen) {
-      wide.fillRoundRect(203, 70, 84, 6, 3, 0x4A49);
-      const int strength = constrain(int(level * 84), 0, 84);
-      if (strength > 0) wide.fillRoundRect(203, 70, strength, 6, 3, 0xFDD1);
-    }
-    wide.fillRoundRect(stop.x, stop.y, stop.w, stop.h, 10, 0x392E);
-    wide.setTextColor(C_FG);
-    wide.drawString("停止", 245, 118);
-    if (line1 && line1->length()) {
-      wide.fillTriangle(80, 155, 96, 155, 86, 145, 0xFF9C);
-      wide.fillRoundRect(caption.x, caption.y, caption.w, caption.h, 12, 0xFF9C);
-      wide.setTextColor(0x18E8);
-      const bool two = line2 && line2->length();
-      wide.drawString(fitLine(*line1, caption.w - 20), 160, two ? 174 : 188);
-      if (two) wide.drawString(fitLine(*line2, caption.w - 20), 160, 201);
-    }
-    if (line1 && captionCue && !captionCue->visible(millis(), M5.Speaker.isPlaying(0))) {
-      drawConversation(rain::St::Think, micOpen, 0, level);
-      return;
-    }
-    const uint32_t t0 = millis();
-    M5.Display.startWrite();
-    wide.pushSprite(0, 0);
-    M5.Display.endWrite();
-    lastPushMs = millis() - t0;
-    frameDone(now);
+    drawWideTalk(s, micOpen, mouth, level, line1, line2, captionCue, "", true);
     return;
   }
   cv.fillSprite(C_BG);
@@ -672,6 +724,26 @@ String connLabel() {
 void drawIdleRain() {
   uint32_t t0 = millis();
   using rain::St;
+  if (wideReady && cfg.rain == 3) {
+    using namespace board::landscape;
+    drawWideStage(idleRainState(), t0, 0);
+    char timeText[12] = "";
+    if (clockKnown()) {
+      struct tm t;
+      localTm(t);
+      snprintf(timeText, sizeof(timeText), "%02d:%02d", t.tm_hour, t.tm_min);
+    }
+    wideText(timeText, 280, 38, 70, 0xB59F);
+    wideButton(sidePrimary, "設定");
+    wideButton(sideSecondary, "ホーム");
+    const char *hint = st.ok && apId.length() ? "承認待ち・タップで開く" :
+                       st.ok && st.unreadReady ? "結果あり・タップで読む" :
+                       connState == 3 ? "登録をやり直してください" : "長押しして話す";
+    wideText(hint, stageX, 183, captionWidth, C_ACCENT);
+    wideText(connLabel(), stageX, 207, captionWidth, C_DIM);
+    pushWideFrame(t0);
+    return;
+  }
   cv.fillSprite(C_BG);
   rim(M5.Power.getBatteryLevel() / 100.0f);
   St rs = idleRainState();
@@ -1709,6 +1781,12 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
         drawConversation(playing ? rain::St::Speak : rain::St::Think, false, open, 0,
                          captionNow ? &sub.line(currentPage, 0) : nullptr,
                          captionNow ? &sub.line(currentPage, 1) : nullptr, captionNow ? &cue : nullptr);
+      } else if (rainUi && wideReady && cfg.rain == 3) {
+        const bool captionNow = sub.pages() && cue.visible(lastFrame, playing);
+        const int p = captionNow ? sub.pageAt(cue.progress(lastFrame)) : 0;
+        drawWideTalk(playing ? rain::St::Speak : rain::St::Think, false, open, 0,
+                     captionNow ? &sub.line(p, 0) : nullptr, captionNow ? &sub.line(p, 1) : nullptr,
+                     captionNow ? &cue : nullptr, "", false, true);
       } else if (rainUi) {
         float prog = total > 0 ? (float)doneChunks / total : 0;
         if (shown && sub.pages())
@@ -1736,7 +1814,10 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     sub.total = 0;
     plainPage = -1;
     if (!(rainUi || plainUi) || !text.length()) return;
-    if (conversationRunning) {
+    if (wideReady && (conversationRunning || (rainUi && cfg.rain == 3))) {
+      cv.setFont(&fonts::lgfxJapanGothicP_16);
+      buildSubtitle(sub, text, board::landscape::captionWidth - 16, board::landscape::captionWidth - 16);
+    } else if (conversationRunning) {
       cv.setFont(&fonts::lgfxJapanGothicP_24);
       buildSubtitle(sub, text, BUBBLE_TEXT_W - 24, BUBBLE_TEXT_W - 24);
     } else if (rainUi) {
@@ -1765,8 +1846,8 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     shownN = curN;
     shownRate = rate;
     playAt = millis();
-    if (conversationRunning) cue.start(cur, curN, shownRate, playAt);
-    else layout(curText);
+    if (conversationRunning || (rainUi && wideReady && cfg.rain == 3)) cue.start(cur, curN, shownRate, playAt);
+    if (!conversationRunning) layout(curText);
     doneChunks = i;
     int16_t *next = nullptr;
     size_t nextN = 0;
@@ -2625,7 +2706,6 @@ void setup() {
   M5.Display.setBrightness(brightVal());
   cv.setColorDepth(16);
   cv.setPsram(true);
-  viewport = board::fit(M5.Display.width(), M5.Display.height());
   if (!cv.createSprite(W, W)) {
     Serial.println("[companion] display framebuffer unavailable");
     launcher::back();
@@ -2633,8 +2713,10 @@ void setup() {
   }
   M5.Display.fillScreen(0);
   cv.setPivot(CX, CY);
-  if (board::coreS3 && M5.Display.width() == board::landscape::width &&
-      M5.Display.height() == board::landscape::height) {
+  if (board::coreS3 && M5.Display.width() == board::landscape::height &&
+      M5.Display.height() == board::landscape::width) M5.Display.setRotation(1);
+  viewport = board::fit(M5.Display.width(), M5.Display.height());
+  if (board::coreS3 && board::landscape::supported(M5.Display.width(), M5.Display.height())) {
     wide.setColorDepth(16);
     wide.setPsram(true);
     wideReady = wide.createSprite(board::landscape::width, board::landscape::height) != nullptr;

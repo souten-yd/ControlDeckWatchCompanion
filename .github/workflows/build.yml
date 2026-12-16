@@ -47,6 +47,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Itools/host/fake -Isrc -Ishim tools/host/test_wifi.cpp -o /tmp/test_wifi && /tmp/test_wifi
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_board.cpp -o /tmp/test_board && /tmp/test_board
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_cores3_stage.cpp -o /tmp/test_cores3_stage && /tmp/test_cores3_stage
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_conversation_vad.cpp -o /tmp/test_conversation_vad && /tmp/test_conversation_vad
 
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc tools/host/test_spoken_cue.cpp -o /tmp/test_spoken_cue && /tmp/test_spoken_cue

@@ -5,9 +5,8 @@
 
 namespace mascot {
 template<class G>
-void draw(G &g, int w, int h, raincore::St state, uint32_t now, float voice, bool blink) {
+void drawAt(G &g, int side, int centerX, int centerY, raincore::St state, uint32_t now, float voice, bool blink, bool anchorX = false) {
   using raincore::St;
-  const int side = w < h ? w : h;
   if (side < 64) return;
   auto s = [side](int n) { return n * side / 466; };
   const float t = static_cast<float>(now % 360000U);
@@ -17,7 +16,7 @@ void draw(G &g, int w, int h, raincore::St state, uint32_t now, float voice, boo
                   state == St::Sleep ? int(3 * drift) : state == St::Speak ? -int(6 * fabsf(beat)) :
                   int(4 * drift);
   const int wiggle = state == St::Rec ? int(7 * beat) : state == St::Notify ? int(6 * drift) : 0;
-  const int x = w / 2 + s(sway), y = h / 2 - s(46) + s(bob);
+  const int x = centerX + (anchorX ? 0 : s(sway)), y = centerY + s(bob);
   constexpr uint16_t ink = 0x18E8, rim = 0x35CE, cream = 0xFF58, white = 0xFFDB;
   constexpr uint16_t peach = 0xFBCD, lilac = 0xAEBF, aqua = 0x561D, gold = 0xFE07;
   constexpr uint16_t rose = 0xFB70, twilight = 0x212D;
@@ -71,5 +70,10 @@ void draw(G &g, int w, int h, raincore::St state, uint32_t now, float voice, boo
     oval(0,24,state==St::Happy?20:13,10,ink);
     oval(0,17,state==St::Happy?21:14,9,cream);
   }
+}
+template<class G>
+void draw(G &g, int w, int h, raincore::St state, uint32_t now, float voice, bool blink) {
+  const int side = w < h ? w : h;
+  drawAt(g, side, w / 2, h / 2 - 46 * side / 466, state, now, voice, blink);
 }
 } // namespace mascot

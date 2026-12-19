@@ -2424,10 +2424,18 @@ void testLine(char *ln) {
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)ESP.getFreePsram(),
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), bgStackMin == 0xFFFFFFFFu ? -1 : (int)bgStackMin,
                   (unsigned)ui.frames, ui.frames ? (float)ui.totalMs / ui.frames : 0.0f, (unsigned)ui.maxMs);
+  } else if (!strcmp(ln, "perf reset")) {   // 描画の時間の集計を 0 から（相棒ごとに比べる用）
+    ui = UiStat();
+    Serial.println("PERF reset");
+  } else if (sscanf(ln, "t buddy %d", &x) == 1 && x >= 0 && x <= 5) {   // 相棒を直に替える（設定に保存しない。試し用）
+    cfg.rain = (uint8_t)x;
+    if (cfg.rain) rain::select(cfg.rain);
+    ui = UiStat();
+    Serial.printf("T OK buddy %d\n", x);
   } else if (!strcmp(ln, "t ui")) {
     static const char *mv[] = {"list", "info", "confirm", "models", "voices", "look"};
-    Serial.printf("T UI mode=%s menu=%s page=%d screen=%s dim=%d ready=%d conn=%d msgs=%d\n", modeName(),
-                  mode == Mode::Menu ? mv[(int)menuView] : "-", mode == Mode::Menu ? menuPage : page, screenOn ? "on" : "off", dimmed, cfg.ready(), connState, msgCount);
+    Serial.printf("T UI mode=%s menu=%s page=%d screen=%s dim=%d ready=%d conn=%d msgs=%d buddy=%d\n", modeName(),
+                  mode == Mode::Menu ? mv[(int)menuView] : "-", mode == Mode::Menu ? menuPage : page, screenOn ? "on" : "off", dimmed, cfg.ready(), connState, msgCount, cfg.rain);
   } else if (!strcmp(ln, "t shot")) {
     shotOut();
   } else if (sscanf(ln, "t key %11s %d", a, &x) >= 1) {

@@ -479,7 +479,8 @@ A ボタン・画面の長押しの「押して話す」はどの画面でも変
 |---|---|
 | `ver` | 版と登録の有無 |
 | `perf` | 内蔵 RAM（空き・最小・最大の塊）・PSRAM・loop のスタックの残り・裏のタスクのスタックの残りの最小・相棒の 1 コマの時間 |
-| `t ui` | 今の画面（idle / reader / news / map / maplist / approve / menu / setup）・設定の中の画面・画面の電源・登録・接続 |
+| `t ui` | 今の画面（idle / reader / news / map / maplist / approve / menu / setup）・設定の中の画面・画面の電源・登録・接続・相棒の番号（buddy=、0.6.1） |
+| `t buddy N`・`perf reset` | 相棒を N（0〜5）に替える（保存しない）・描画の時間の集計を 0 から（0.6.1。相棒ごとの frame_ms を比べる用） |
 | `t shot` | いま送ってある面を送る（`tools/shot2png.py <記録> <png>`） |
 | `t key a\|b\|ab [ms]` | 物理ボタンを押す（本物と同じ道。`t key ab 1000` で設定） |
 | `t tap x y`・`t rawtap x y` | タップ（rawtap は生の座標に補正をかけてから当てる） |

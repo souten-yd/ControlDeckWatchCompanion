@@ -86,7 +86,7 @@ static void defaultsWhenEmpty() {
 }
 
 static void preservesSavedMascotChoices() {
-  for (unsigned choice = 0; choice <= 3; ++choice) {
+  for (unsigned choice = 0; choice <= 5; ++choice) {
     reset();
     FakeNvs::db()["companion"] = {{"vol", "200"}, {"buddy", std::to_string(choice)}};
     Settings s;
@@ -94,6 +94,14 @@ static void preservesSavedMascotChoices() {
     assert(s.rain == choice);
     assert(writesTo("companion") == 0);
   }
+}
+
+static void clampsUnknownMascotChoice() {
+  reset();
+  FakeNvs::db()["companion"] = {{"vol", "200"}, {"buddy", "9"}};
+  Settings s;
+  store::load(s);
+  assert(s.rain == 5);   // 範囲の外は最大（くるり）に丸める
 }
 
 static void wifiPick() {
@@ -125,6 +133,7 @@ int main() {
   migratesOldSettingsOnce();
   defaultsWhenEmpty();
   preservesSavedMascotChoices();
+  clampsUnknownMascotChoice();
   wifiPick();
   reasonWords();
   puts("ok");

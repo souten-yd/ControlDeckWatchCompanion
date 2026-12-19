@@ -316,7 +316,7 @@ void present() {
 }
 
 // ---------------------------------------------------------------- 相棒の画面（0.5.0）
-bool rainOn() { return cfg.rain && rain::ready(); }          // 待ち受けに相棒を出す（cfg.rain: 0 なし・1 レイン・2 kizuna）
+bool rainOn() { return cfg.rain && rain::ready(); }          // 待ち受けに相棒を出す（cfg.rain: 0 なし・1 レイン・2 kizuna・3 こむぎ・4 もじゃまる・5 くるり）
 bool rainTalk() { return rainOn() && cfg.talkView; }         // 会話の画面を相棒にする
 const uint16_t C_THINK = 0xB59F;                              // 藤色（考え中）
 
@@ -369,7 +369,7 @@ void drawRing(rain::St s, float prog, uint32_t now) {
 
 // 状態の小さな飾り（「!」・汗・z・音の弧）
 void drawMarks(rain::St s, float level, uint32_t now) {
-  if (cfg.rain == 3) return; // Komugi draws its own state marks.
+  if (cfg.rain >= 3) return; // 手続きの相棒（こむぎ・もじゃまる・くるり）は自分で状態の印を描く
   using rain::St;
   if (s == St::Approve) {
     int dy = (int)(3 * sinf(now / 120.0f));
@@ -416,9 +416,9 @@ int capChord(int y, int h) {
 // 足元の言葉（1 行目は状態・2 行目は小さく補足）。丸い画面の下の弦に収まる幅に、1 行目は大きい字から順に小さくし
 // （24→20→16）、それでも入らなければ省く。subLeft には 2 行目の左端の x を返す（印を置く用）
 constexpr int CAP_TITLE_Y = 408, CAP_SUB_Y = 434;
-int captionSubY() { return cfg.rain == 3 ? 413 : CAP_SUB_Y; }
+int captionSubY() { return cfg.rain >= 3 ? 413 : CAP_SUB_Y; }
 void drawCaption(const String &title, uint16_t color, const String &sub, int *subLeft = nullptr) {
-  const int titleY = cfg.rain == 3 ? 382 : CAP_TITLE_Y;
+  const int titleY = cfg.rain >= 3 ? 382 : CAP_TITLE_Y;
   const int subY = captionSubY();
   cv.setTextDatum(middle_center);
   cv.setTextColor(color);
@@ -433,7 +433,7 @@ void drawCaption(const String &title, uint16_t color, const String &sub, int *su
   cv.drawString(fitLine(title, capChord(titleY, hs[k])), CX, titleY);
   if (subLeft) *subLeft = CX;
   if (sub.length()) {
-    const bool compact = cfg.rain == 3;
+    const bool compact = cfg.rain >= 3;
     cv.setFont(compact ? &fonts::lgfxJapanGothicP_20 : &fonts::lgfxJapanGothicP_16);
     cv.setTextColor(compact ? C_FG : C_DIM);
     String f = fitLine(sub, capChord(subY, compact ? 20 : 16));
@@ -481,7 +481,7 @@ void drawConversation(rain::St s, bool micOpen, float mouth, float level,
   auto px = [side](int n) { return n * side / 466; };
   const int x = w / 2;
   cv.drawCircle(x, h / 2, px(220), 0x2104);
-  mascot::draw(cv, w, h, s, now, mouth, rain::eyesClosed(now));
+  mascot::drawKind(cv, rain::procKind(), w, h, s, now, mouth, rain::eyesClosed(now));
   if (micOpen) {
     const int y = h / 2 - px(171);
     cv.fillCircle(x, y, px(26), 0x3127);
@@ -925,7 +925,7 @@ void drawMenu() {
     cv.setFont(&fonts::lgfxJapanGothicP_28);
     cv.setTextDatum(top_left);
     cv.setTextColor(C_FG);
-    String l0 = String("相棒  ") + (cfg.rain == 3 ? "こむぎ" : cfg.rain == 2 ? "kizuna" : cfg.rain == 1 ? "レイン" : "なし");
+    String l0 = String("相棒  ") + (cfg.rain == 5 ? "くるり" : cfg.rain == 4 ? "もじゃまる" : cfg.rain == 3 ? "こむぎ" : cfg.rain == 2 ? "kizuna" : cfg.rain == 1 ? "レイン" : "なし");
     String l1 = String("会話の画面  ") + (cfg.talkView ? "相棒" : "文字");
     cv.drawString(l0, CX - rowWidth(0) / 2, ROW_Y0);
     cv.drawString(l1, CX - rowWidth(1) / 2, ROW_Y0 + ROW_H);
@@ -1338,7 +1338,7 @@ String buildDiag() {
   sh["last"] = dg.shotLast;
   JsonObject u = d["ui"].to<JsonObject>();   // 相棒の画面の描画（0.5.0）。frame_ms は塗る〜転送までの平均
   u["rain"] = rain::ready();
-  u["rain_cfg"] = cfg.rain;   // 0 なし・1 レイン・2 kizuna
+  u["rain_cfg"] = cfg.rain;   // 0 なし・1 レイン・2 kizuna・3 こむぎ・4 もじゃまる・5 くるり
   u["talk_view"] = cfg.talkView;
   u["frames"] = ui.frames;
   if (ui.frames) {
@@ -2281,7 +2281,7 @@ bool menuInput(const m5::touch_detail_t &t) {
     if (M5.BtnB.wasClicked() || (t.wasClicked() && t.y >= 372) || (vertical && t.distanceY() > 0)) menuView = MenuView::List;
     else if (t.wasClicked() && t.y >= ROW_Y0 && t.y < ROW_Y0 + 2 * ROW_H) {
       if (t.y < ROW_Y0 + ROW_H) {
-        cfg.rain = (cfg.rain + 3) % 4;  // こむぎ → kizuna → レイン → なし → こむぎ
+        cfg.rain = (cfg.rain + 5) % 6;  // くるり → もじゃまる → こむぎ → kizuna → レイン → なし → くるり
         if (cfg.rain) rain::select(cfg.rain);
       }
       else cfg.talkView = cfg.talkView ? 0 : 1;
@@ -2424,10 +2424,18 @@ void testLine(char *ln) {
                   (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)ESP.getFreePsram(),
                   (unsigned)uxTaskGetStackHighWaterMark(nullptr), bgStackMin == 0xFFFFFFFFu ? -1 : (int)bgStackMin,
                   (unsigned)ui.frames, ui.frames ? (float)ui.totalMs / ui.frames : 0.0f, (unsigned)ui.maxMs);
+  } else if (!strcmp(ln, "perf reset")) {   // 描画の時間の集計を 0 から（相棒ごとに比べる用）
+    ui = UiStat();
+    Serial.println("PERF reset");
+  } else if (sscanf(ln, "t buddy %d", &x) == 1 && x >= 0 && x <= 5) {   // 相棒を直に替える（設定に保存しない。試し用）
+    cfg.rain = (uint8_t)x;
+    if (cfg.rain) rain::select(cfg.rain);
+    ui = UiStat();
+    Serial.printf("T OK buddy %d\n", x);
   } else if (!strcmp(ln, "t ui")) {
     static const char *mv[] = {"list", "info", "confirm", "models", "voices", "look"};
-    Serial.printf("T UI mode=%s menu=%s page=%d screen=%s dim=%d ready=%d conn=%d msgs=%d\n", modeName(),
-                  mode == Mode::Menu ? mv[(int)menuView] : "-", mode == Mode::Menu ? menuPage : page, screenOn ? "on" : "off", dimmed, cfg.ready(), connState, msgCount);
+    Serial.printf("T UI mode=%s menu=%s page=%d screen=%s dim=%d ready=%d conn=%d msgs=%d buddy=%d\n", modeName(),
+                  mode == Mode::Menu ? mv[(int)menuView] : "-", mode == Mode::Menu ? menuPage : page, screenOn ? "on" : "off", dimmed, cfg.ready(), connState, msgCount, cfg.rain);
   } else if (!strcmp(ln, "t shot")) {
     shotOut();
   } else if (sscanf(ln, "t key %11s %d", a, &x) >= 1) {

@@ -25,7 +25,8 @@ struct Buddy {
 //  - 静的な配列の初期化（構築子を順に呼ぶ輪）を、コンパイラが「配列の途中を指す番地」で回し、輪の終わりの番地が .bss の外（_end+0x900）になった。
 //    M5OS の ELF の読み手は、読み込んだ節の外を指す再配置（R_XTENSA_RELATIVE）を直せず、起動の前に止まる（0.6.0 の実機: Can't map relative address 0x18386c）。
 Buddy *B = nullptr;
-int cur = 2;   // 描く相棒（0 レイン・1 kizuna）
+int cur = 2;   // 描く相棒（0 レイン・1 kizuna・2 手続きの絵）
+int proc = 3;  // 手続きの絵の種類（3 こむぎ・4 もじゃまる・5 くるり。cfg.rain と同じ番号）
 constexpr int TOP = 40;   // O の上端の画面 y
 
 raincore::Surf surfOf(M5Canvas &c) { return {(uint16_t *)c.getBuffer(), (int)c.width(), (int)c.height()}; }
@@ -46,11 +47,13 @@ bool load(Buddy &b, const uint8_t *s, const uint8_t *e) {
 
 int originX() { return cur == 2 ? 78 : B ? (466 - B[cur].pk.ow) / 2 : 0; }
 int originY() { return TOP; }
+int procKind() { return proc; }
 
 bool begin() { return true; }  // Komugi needs no sprite pack or extra allocation.
 
 void select(int which) {
-  cur = which == 3 ? 2 : which == 1 ? 0 : 1;
+  cur = which >= 3 ? 2 : which == 1 ? 0 : 1;
+  if (which >= 3) proc = which;
   if (cur == 2 || which == 0) return;
   if (!B) {
     void *m = heap_caps_malloc(sizeof(Buddy) * 2, MALLOC_CAP_SPIRAM);
@@ -75,7 +78,7 @@ float openness(const int16_t *pcm, size_t n, uint32_t rate, uint32_t posMs) {
 
 void drawBig(M5Canvas &dst, St s, uint32_t now, float open) {
   if (cur == 2) {
-    mascot::draw(dst, dst.width(), dst.height(), s, now, open, eyesClosed(now));
+    mascot::drawKind(dst, proc, dst.width(), dst.height(), s, now, open, eyesClosed(now));
     return;
   }
   if (!B) return;

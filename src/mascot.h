@@ -2,6 +2,8 @@
 #pragma once
 #include <initializer_list>
 #include "rain_core.h"
+#include "mascot_kururi.h"
+#include "mascot_moja.h"
 
 namespace mascot {
 template<class G>
@@ -71,5 +73,13 @@ void draw(G &g, int w, int h, raincore::St state, uint32_t now, float voice, boo
     oval(0,24,state==St::Happy?20:13,10,ink);
     oval(0,17,state==St::Happy?21:14,9,cream);
   }
+}
+
+// 手続きで描く相棒の振り分け（cfg.rain: 3 こむぎ・4 もじゃまる・5 くるり）。ほかの値はこむぎ
+template<class G>
+void drawKind(G &g, int kind, int w, int h, raincore::St state, uint32_t now, float voice, bool blink) {
+  if (kind == 4) mascot_moja::draw(g, w, h, state, now, voice, blink);
+  else if (kind == 5) mascot_kururi::draw(g, w, h, state, now, voice, blink);
+  else draw(g, w, h, state, now, voice, blink);
 }
 } // namespace mascot

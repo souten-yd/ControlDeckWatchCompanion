@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>コンパニオン UI 刷新 — 3 つの方向</title>
+<style>
+  :root{--bg:#15161a;--card:#1f2127;--line:#30333c;--fg:#eceef2;--dim:#9aa1ad;--acc:#7fd9c0;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 "Noto Sans CJK JP","Noto Sans JP","Hiragino Sans","Yu Gothic",sans-serif;}
+  main{max-width:1280px;margin:0 auto;padding:24px 20px 80px}
+  h1{font-size:26px;margin:0 0 4px}
+  h2{font-size:21px;margin:44px 0 10px;padding-top:12px;border-top:1px solid var(--line)}
+  h3{font-size:16px;margin:18px 0 6px}
+  p{margin:6px 0}
+  .dim{color:var(--dim)}
+  .lead{max-width:860px}
+  .bar{position:sticky;top:0;z-index:5;background:rgba(21,22,26,.94);border-bottom:1px solid var(--line);padding:8px 20px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+  .bar .grp{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+  .bar .lab{color:var(--dim);font-size:12px;margin-right:2px}
+  button{font:inherit;font-size:13px;color:var(--fg);background:#2a2d35;border:1px solid var(--line);border-radius:999px;padding:3px 12px;cursor:pointer}
+  button:hover{border-color:#5a6070}
+  button.on{background:var(--acc);color:#0c1512;border-color:var(--acc);font-weight:700}
+  .heroes{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+  .card h3{margin:8px 0 2px;font-size:19px}
+  .card .tag{display:inline-block;font-size:12px;border-radius:999px;padding:0 9px;color:#0c1512;font-weight:700}
+  .card .ux{font-weight:700;margin-top:6px}
+  .card canvas{display:block;margin:0 auto;border-radius:12px;background:#000}
+  .cost{font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+  .thumbs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .thumbs figure{margin:0;text-align:center;font-size:11px;color:var(--dim)}
+  .thumbs canvas{display:block;background:#000;border-radius:8px}
+  .tabs{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0 12px}
+  .pair{display:flex;flex-wrap:wrap;gap:26px;align-items:center;overflow-x:auto;padding:6px 2px 10px}
+  .dev{text-align:center}
+  .dev .cap{font-size:12px;color:var(--dim);margin-top:6px}
+  .bezel-sw{display:inline-block;padding:9px;border-radius:50%;background:#2b2d33;box-shadow:0 0 0 2px #3c3f48}
+  .bezel-sw canvas{display:block;border-radius:50%}
+  .bezel-cs{display:inline-block;padding:10px 10px 22px;border-radius:12px;background:#d9dadd;box-shadow:0 0 0 2px #9a9ca3}
+  .bezel-cs canvas{display:block;border-radius:2px}
+  canvas.z2{image-rendering:pixelated}
+  .gallery{display:flex;flex-wrap:wrap;gap:22px 26px}
+  .gallery .cell{border:1px dashed var(--line);border-radius:12px;padding:10px}
+  .gallery .cell h4{margin:0 0 6px;font-size:13px;color:var(--dim);font-weight:400}
+  table{border-collapse:collapse;width:100%;margin-top:8px}
+  th,td{border:1px solid var(--line);padding:7px 10px;vertical-align:top;text-align:left;font-size:14px}
+  th{background:#262931;font-weight:700}
+  td b.m{font-size:16px;margin-right:4px}
+  code{background:#262931;border-radius:4px;padding:0 5px;font-size:13px}
+  #err{display:none;background:#5a1620;color:#fff;padding:8px 20px;white-space:pre-wrap;font-family:monospace}
+  ul{margin:4px 0;padding-left:22px}
+  @media(max-width:900px){.heroes{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div id="err"></div>
+<div class="bar">
+  <div class="grp"><span class="lab">状態</span><span id="stbtn"></span></div>
+  <div class="grp"><span class="lab">拡大</span><button id="z1" class="on">等倍</button><button id="z2">2 倍</button></div>
+  <div class="grp"><span class="lab">コマ数</span><button data-fps="15">15</button><button data-fps="20" class="on">20</button><button data-fps="60">60</button></div>
+  <div class="grp"><button id="auto" class="on">状態を自動で巡回</button></div>
+</div>
+<main>
+<h1>コンパニオン UI 刷新 — 3 つの方向</h1>
+<p class="dim">StopWatch（466×466 の丸い有機 EL）と CoreS3（320×240 の横長 LCD）向け。この段は方向を選ぶための見本で、ファームウェアには入れていません。</p>
+<div class="lead">
+<p><b>要望の言い直し：</b>声で ControlDeck と話すコンパニオンの画面と操作を、文字を読ませる形から「絵と動きで分かる」形に作り直す。真ん中に、からだ全体で状態を見せる可愛くてコミカルなオリジナルのキャラクターを置く。</p>
+<p class="dim">Muse の Jolly や Dots の雲は「丸く単純な輪郭・小さくても読める・動きだけで状態が分かる・少し笑える」という方向の例として受け取り、形・色・小物は似せていません。下の絵はすべて、実機と同じ命令（円・楕円・角丸・三角・太線・弧）だけで毎コマ描いています。ビットマップは使っていません。</p>
+</div>
+
+<h2>3 つの方向</h2>
+<div class="heroes" id="heroes"></div>
+
+<div id="dirs"></div>
+
+<h2>くらべる</h2>
+<table>
+<tr><th style="width:17%"></th><th>A もじゃまる</th><th>B ぷくもち</th><th>C くるり</th></tr>
+<tr><th>かわいさ・笑える度</th>
+<td><b class="m">◎</b>寄り目・出っ歯・長い耳。いちばん「生き物」らしく、失敗しても憎めない。</td>
+<td><b class="m">○</b>のびる・とける・ふくらむ。形そのものが芸になる。顔は控えめ。</td>
+<td><b class="m">○</b>うるうる目・イカ耳・毛の逆立ち。可愛いが、ねこ型のキャラクターは世の中に多く、3 案でいちばん「どこかで見た」感じになりやすい。</td></tr>
+<tr><th>小さい画面での読みやすさ</th>
+<td><b class="m">◎</b>耳の角度が輪郭を変えるので、64px でも状態が分かる。</td>
+<td><b class="m">◎</b>輪郭（高さ・幅・風船）だけで読める。3 案でいちばん単純。</td>
+<td><b class="m">○</b>耳は読めるが、ひげ・鼻・口の細部は 64px でつぶれる。</td></tr>
+<tr><th>いま何をしているかの伝わり方</th>
+<td><b class="m">◎</b>耳＝入力、口＝出力、足あとの輪＝進み。からだ全部が表示。</td>
+<td><b class="m">◎</b>考える＝ふくらむ、答え＝はじける。待ち時間が見世物になる。</td>
+<td><b class="m">◎</b>しっぽが縁をのびる輪になる。キャラクターと進みの表示が一体。</td></tr>
+<tr><th>実装と描画の軽さ</th>
+<td><b class="m">○</b>毛の円が多い（1 コマ <span id="cA">–</span> 命令）。どれも小さい円なので塗る面積は小さい。</td>
+<td><b class="m">◎</b>楕円の重ねだけ（<span id="cB">–</span> 命令）。体の楕円は大きめ。</td>
+<td><b class="m">○</b>三角と弧が中心（<span id="cC">–</span> 命令）。ただし縁を回るしっぽの弧（fillArc）は半径が大きく、3 案でいちばん重い 1 命令になる見込み。</td></tr>
+<tr><th>有機 EL の点灯量<br><span class="dim" style="font-weight:400;font-size:12px">StopWatch の待ち受け。全面が白なら 100</span></th>
+<td><b class="m" id="lA">–</b>色は中間の明るさだが、体の面積が 3 案で最大。</td>
+<td><b class="m" id="lB">–</b>色は白で明るいが、背が低く面積が小さいので 3 案で最小。</td>
+<td><b class="m" id="lC">–</b>待ち受けで縁を回るしっぽ（電池の残り）のぶんが足され、3 案で最大。</td></tr>
+<tr><th>両機種への収まり</th>
+<td><b class="m">◎</b>丸い体は丸い画面の中央にも、横長の左の舞台にも同じ形で入る。</td>
+<td><b class="m">○</b>横に広く背が低いので CoreS3 の横長に合う。丸い画面では下が余りやすい。</td>
+<td><b class="m">○</b>丸い縁のしっぽは StopWatch で映える。CoreS3 は下の帯になり、良さが半分。</td></tr>
+</table>
+
+<h2>設計者のおすすめ：A もじゃまる</h2>
+<ul>
+<li>「Muse みたいな」に一番近い方向で、形・色・顔つきは別物です（ミント色・寄り目・出っ歯・長い耳）。</li>
+<li>耳が動くと輪郭そのものが変わるので、文字を読まなくても、64px に縮めても、聞いている／考えている／困っているが分かります。</li>
+<li>丸い体が StopWatch の丸にも CoreS3 の左の舞台にも同じ形で入り、機種ごとの描き分けが要りません。</li>
+<li>B の「考えるほど風船がふくらむ」は方向に関係なく足せます。A を選んで、考え中の吹き出しを B のふくらみに替える組み合わせもできます。</li>
+</ul>
+<p class="dim">B は「いちばん単純で軽い」「Dots の方向が好き」なら。C は StopWatch を主に使い、縁のしっぽの輪を気に入った場合に。</p>
+
+<h2>実装の見通し</h2>
+<ul>
+<li>描画関数は 3 案とも <code>drawCharacter(g, cx, cy, scale, state, t, voice, blink, opt)</code> の形。<code>src/mascot.h</code> の <code>mascot::draw</code> にそのまま対応します（<code>g</code> は M5GFX の canvas、<code>scale</code> は 466 の画面で約 1.0、240 の舞台で約 0.75）。</li>
+<li>使っている命令：<code>fillCircle</code>（実機は <code>fillSmoothCircle</code>）・<code>fillEllipse</code>・<code>fillRoundRect</code>・<code>fillRect</code>・<code>fillTriangle</code>・<code>drawWideLine</code>・<code>fillArc</code>・<code>drawString</code>。どれも手元の M5GFX（LGFXBase.hpp）にあることを確かめました。回転した楕円は使っていません。</li>
+<li>色はこのページでも RGB565 に丸めてから塗っています。座標と半径は整数に丸めています。</li>
+<li>文字は 日本語 16/20/24/28、数字 18/24/72 だけ。矢印・チェック・マイクなどの記号は全部、図形で描いたアイコンです（フォントに無い字を使いません）。</li>
+<li>CoreS3 の背景のグラデーションは行ごとの塗り（起動時に 1 回作って使い回す想定）。StopWatch は黒のままです。</li>
+<li>このページの「命令の数」は 1 コマでキャラクターを描くのに呼んだ命令の数です。10 の状態の最小〜最大を、このページを開いたときに数えています。実機での 1 コマの時間は測っていません（今の「こむぎ」は約 30 命令）。有機 EL の点灯量は、待ち受けの画面の画素の明るさの平均です（電力そのものではなく目安）。</li>
+</ul>
+<p class="dim">作り：1 つの HTML だけで動きます（外部の取得なし）。URL の <code>#dir=A&amp;scr=speak&amp;state=think&amp;zoom=2&amp;all=1&amp;t=1500</code> で向き・画面・状態・拡大・全画面の並び・時刻の固定を指定できます。</p>
+</main>
+
+<script>
+'use strict';
+window.onerror=function(m,s,l,c){const e=document.getElementById('err');e.style.display='block';e.textContent+='JS ERROR: '+m+' @'+l+':'+c+'\n';document.title='ERR';};
+
+/* ================================================================
+ * 1. 実機の M5GFX と同じ命令だけを持つ描画の口（canvas 2D の包み）
+ *    色は RGB565 に丸める。座標・半径は整数に丸める。
+ * ================================================================ */
+const TAU=Math.PI*2, rad=d=>d*Math.PI/180;
+const clamp=(v,a,b)=>v<a?a:v>b?b:v, lerp=(a,b,f)=>a+(b-a)*f;
+const _q={};
+function q565(c){
+  if(_q[c])return _q[c];
+  const n=parseInt(c.slice(1),16);let r=n>>16&255,g=n>>8&255,b=n&255;
+  r>>=3;g>>=2;b>>=3;r=(r<<3)|(r>>2);g=(g<<2)|(g>>4);b=(b<<3)|(b>>2);
+  return _q[c]='rgb('+r+','+g+','+b+')';
+}
+function mul(c,f){const n=parseInt(c.slice(1),16),h=v=>('0'+Math.round(clamp(v*f,0,255)).toString(16)).slice(-2);return '#'+h(n>>16&255)+h(n>>8&255)+h(n&255);}
+const JP='"Noto Sans CJK JP","Noto Sans JP","Hiragino Sans","Yu Gothic","Meiryo",sans-serif', DV='"DejaVu Sans","Verdana",sans-serif';
+const FONT={J16:'16px '+JP,J20:'20px '+JP,J24:'24px '+JP,J28:'28px '+JP,D18:'18px '+DV,D24:'24px '+DV,D72:'72px '+DV};
+const I=Math.round;
+class G{
+  constructor(ctx,w,h){this.c=ctx;this.w=w;this.h=h;this.n=0;}
+  _f(c){this.c.fillStyle=q565(c);this.n++;}
+  fillScreen(c){this._f(c);this.c.fillRect(0,0,this.w,this.h);}
+  fillRect(x,y,w,h,c){this._f(c);this.c.fillRect(I(x),I(y),I(w),I(h));}
+  fillCircle(x,y,r,c){r=I(r);if(r<1)return;this._f(c);const k=this.c;k.beginPath();k.arc(I(x)+.5,I(y)+.5,r+.5,0,TAU);k.fill();}
+  fillEllipse(x,y,rx,ry,c){rx=I(rx);ry=I(ry);if(rx<1||ry<1)return;this._f(c);const k=this.c;k.beginPath();k.ellipse(I(x)+.5,I(y)+.5,rx+.5,ry+.5,0,0,TAU);k.fill();}
+  fillRoundRect(x,y,w,h,r,c){x=I(x);y=I(y);w=I(w);h=I(h);if(w<1||h<1)return;r=Math.max(0,Math.min(I(r),w>>1,h>>1));this._f(c);const k=this.c;k.beginPath();
+    k.moveTo(x+r,y);k.arcTo(x+w,y,x+w,y+h,r);k.arcTo(x+w,y+h,x,y+h,r);k.arcTo(x,y+h,x,y,r);k.arcTo(x,y,x+w,y,r);k.closePath();k.fill();}
+  fillTriangle(x0,y0,x1,y1,x2,y2,c){this._f(c);const k=this.c;k.beginPath();k.moveTo(I(x0),I(y0));k.lineTo(I(x1),I(y1));k.lineTo(I(x2),I(y2));k.closePath();k.fill();}
+  drawWideLine(x0,y0,x1,y1,r,c){this.n++;const k=this.c;k.strokeStyle=q565(c);k.lineWidth=Math.max(1,r*2);k.lineCap='round';k.beginPath();k.moveTo(I(x0)+.5,I(y0)+.5);k.lineTo(I(x1)+.5,I(y1)+.5);k.stroke();}
+  /* M5GFX と同じ：角度は度、0 度が 3 時、時計回り。r0〜r1 の帯 */
+  fillArc(x,y,r0,r1,a0,a1,c){const ri=Math.max(0,Math.min(r0,r1)),ro=Math.max(r0,r1);if(a1<=a0||ro<1)return;this._f(c);const k=this.c;x=I(x)+.5;y=I(y)+.5;
+    if(a1-a0>=360){k.beginPath();k.arc(x,y,ro,0,TAU);k.arc(x,y,ri,TAU,0,true);k.fill('evenodd');return;}
+    k.beginPath();k.arc(x,y,ro,rad(a0),rad(a1));k.arc(x,y,ri,rad(a1),rad(a0),true);k.closePath();k.fill();}
+  textWidth(s,f){this.c.font=FONT[f];return this.c.measureText(s).width;}
+  /* datum: l/c/r（縦は中央） */
+  drawString(s,x,y,f,c,al){const k=this.c;this.n++;k.font=FONT[f];k.fillStyle=q565(c);k.textBaseline='middle';k.textAlign=al==='l'?'left':al==='r'?'right':'center';k.fillText(s,I(x),I(y)+1);}
+  /* 行ごとのグラデーション（実機は起動時に 1 回作る） */
+  gradV(x,y,w,h,c0,c1){const a=parseInt(c0.slice(1),16),b=parseInt(c1.slice(1),16);
+    for(let i=0;i<h;i+=2){const f=i/h,m=s=>I(lerp(a>>s&255,b>>s&255,f));this.c.fillStyle='rgb('+(m(16)&0xF8)+','+(m(8)&0xFC)+','+(m(0)&0xF8)+')';this.c.fillRect(x,y+i,w,2);}}
+}
+
+/* 声・まばたきの見本の信号（実機では再生中の PCM の RMS、録音のレベル） */
+function fakeVoice(t){const syl=Math.max(0,Math.sin(t/75))*.6+Math.max(0,Math.sin(t/41+1))*.4;const ph=Math.sin(t/1900)>-.75?1:0;return clamp(syl*(.45+.55*Math.abs(Math.sin(t/310)))*ph,0,1);}
+function micLevel(t){return clamp(.25+.75*Math.abs(Math.sin(t/130)*Math.sin(t/470)),0,1);}
+function blinkAt(t,seed){return ((t+seed*977)%4300)<140;}
+
+/* 状態の色（3 案で共通の意味） */
+const SC={idle:'#5A6472',rec:'#FF5C74',asr:'#4CCBE8',think:'#B79CFF',speak:'#FFFFFF',approve:'#FFB52E',error:'#FF4B4B',sleep:'#4A5260',notify:'#FFD23F',happy:'#5BE38A'};
+const INK='#101418';
+
+/* 小さな飾り（どのキャラクターでも使う） */
+function fxStar(g,x,y,r,c){g.fillTriangle(x,y-r,x-r*.28,y,x+r*.28,y,c);g.fillTriangle(x,y+r,x-r*.28,y,x+r*.28,y,c);g.fillTriangle(x-r,y,x,y-r*.28,x,y+r*.28,c);g.fillTriangle(x+r,y,x,y-r*.28,x,y+r*.28,c);}
+function fxDrop(g,x,y,r,c){g.fillTriangle(x,y-r*2.1,x-r*.9,y-r*.3,x+r*.9,y-r*.3,c);g.fillCircle(x,y,r,c);}
+function fxBang(g,x,y,r,bg,fg){g.fillCircle(x,y,r,bg);g.fillRoundRect(x-r*.16,y-r*.62,r*.34,r*.74,r*.16,fg);g.fillCircle(x,y+r*.48,r*.17,fg);}
+function fxBell(g,x,y,r,bg,fg,t){g.fillCircle(x,y,r,bg);g.fillCircle(x,y,r*.36,fg);const k=(Math.floor(t/260)%2)?1:0;if(k){g.fillArc(x,y,r+3,r+6,-40,40,bg);g.fillArc(x,y,r+3,r+6,140,220,bg);}}
+function fxZ(g,x,y,s,t,c){for(let k=0;k<3;k++){const p=((t/1700)+k/3)%1;if(p>.9)continue;const r=(4+p*9)*s;g.fillArc(x+p*38*s,y-p*62*s,Math.max(1,r-2*s-1),r,0,360,c);}}
+function fxSound(g,x,y,r,s,lv,c){const n=1+Math.floor(lv*2.99);for(let k=0;k<n;k++){const a=r+k*13*s;g.fillArc(x,y,a,a+5*s,-22,22,c);g.fillArc(x,y,a,a+5*s,158,202,c);}}
+function fxThink(g,x,y,s,t,c){const on=Math.floor(t/320)%3;for(let k=0;k<3;k++)g.fillCircle(x+k*20*s,y-k*22*s,(5+k*3.5+(k===on?2.5:0))*s,c);}
+
+/* ================================================================
+ * 2. キャラクター A「もじゃまる」— ミント色の毛玉。長い耳が状態のアンテナ
+ *    単位：体の半径 80。scale=1 で高さ約 230。
+ * ================================================================ */
+const PAL={
+  A:{fur:'#6FD9A8',furD:'#3A9C78',belly:'#C6F6DC',foot:'#FFA24A',earIn:'#FFD98A',ink:'#10302A',white:'#FFFFFF',tongue:'#FF7E8E',sick:'#9FC2C0',sickD:'#6A8C8C',z:'#5A8F7C'},
+  B:{body:'#F6F8FF',shade:'#B9C4E4',toast:'#E3A45C',toastD:'#B87434',ink:'#272C44',tongue:'#FF8A90',sick:'#DCE7F7',sickD:'#9FB1D3',z:'#8794B8'},
+  C:{fur:'#B6A0FF',furD:'#7A60D8',muz:'#F0E9FF',inner:'#FF8FA6',ink:'#221A44',tip:'#FFF2D0',tongue:'#FF8FA6',white:'#FFFFFF',sick:'#B9B4D6',sickD:'#8580AE',z:'#7A6FB0'}
+};
+const PALD={};for(const k in PAL){PALD[k]={};for(const c in PAL[k])PALD[k][c]=mul(PAL[k][c],.34);}
+
+function drawMoja(g,cx,cy,scale,state,t,voice,blink,o){
+  o=o||{};const P=o.dim?PALD.A:PAL.A,S=v=>v*scale;
+  const beat=Math.sin(t/210),drift=Math.sin(t/410),slow=Math.sin(t/900);
+  let dx=0,dy=0,sx=1,sy=1,eL=54,eR=54,gx=0,gy=0,eyeR=19,pupR=9,fur=P.fur,furD=P.furD,jit=1.2;
+  switch(state){
+    case 'idle':{sy=1+.025*slow;sx=1-.015*slow;dy=2*drift;const p=t%6400;if(p>4000&&p<4900)gx=-6;else if(p>5000&&p<5900)gx=6;if(p<360)eL=54-28*Math.sin(p/360*Math.PI);break;}
+    case 'rec':eL=eR=6+3*beat;sy=1.05;sx=.97;dy=-4;eyeR=21;pupR=10;break;
+    case 'asr':dy=6*Math.abs(Math.sin(t/170));gx=6*Math.sign(Math.sin(t/520));eL=26+22*Math.sin(t/170);eR=26-22*Math.sin(t/170);break;
+    case 'think':dx=5*drift;gx=-6;gy=-7;eL=82+5*drift;eR=14+4*beat;break;
+    case 'speak':dy=-5*voice;sy=1+.04*voice;sx=1-.02*voice;eL=eR=46-18*voice;break;
+    case 'approve':eL=eR=2;dx=1.6*Math.sin(t/42);eyeR=22;pupR=6;break;
+    case 'error':dx=4*Math.sin(t/36);eL=eR=128;fur=P.sick;furD=P.sickD;jit=3.5;break;
+    case 'sleep':sy=.84+.03*slow;sx=1.09-.02*slow;dy=12;eL=eR=118;break;
+    case 'notify':{const h=Math.max(0,Math.sin(t/260));dy=-16*h;sy=1+.05*h;eL=18;eR=18+30*Math.max(0,beat);break;}
+    case 'happy':{const b=Math.abs(Math.sin(t/190));dy=-28*b;sy=.9+.16*b;sx=1.07-.1*b;eL=eR=34+40*Math.sin(t/95);break;}
+  }
+  const bx=cx+S(dx),by=cy+S(dy),X=v=>bx+S(v),Y=v=>by+S(v),R=v=>Math.max(1,S(v));
+  if(o.shadow){const k=clamp(1+dy/70,.5,1.05);g.fillEllipse(cx,cy+S(104),R(78*k),R(9*k),o.shadow);}
+  if(state!=='sleep'){g.fillEllipse(X(-34),Y(93*sy),R(24),R(12),P.foot);g.fillEllipse(X(34),Y(93*sy),R(24),R(12),P.foot);}
+  /* 耳：太線 1 本＋先の毛玉。角度（度）は真上から外へ */
+  for(const e of [[-1,eL],[1,eR]]){const ax=e[0]*44,ay=-54*sy,L=58,tx=ax+e[0]*L*Math.sin(rad(e[1])),ty=ay-L*Math.cos(rad(e[1]));
+    g.drawWideLine(X(ax),Y(ay),X(tx),Y(ty),R(15),furD);g.drawWideLine(X(ax),Y(ay),X(tx),Y(ty),R(7),P.earIn);
+    g.fillCircle(X(tx),Y(ty),R(16),furD);g.fillCircle(X(tx)-R(1),Y(ty)-R(2),R(13),fur);}
+  /* 毛：輪郭に小さな円を 16 個。暗い色で 1 周、明るい色で少し内側にもう 1 周（二階調の陰） */
+  for(let pass=0;pass<2;pass++){const rr=pass?75:80,cr=pass?13:16,ox=pass?-2:0,oy=pass?-4:0,col=pass?fur:furD;
+    for(let i=0;i<16;i++){const a=i*TAU/16,w=Math.sin(t/300+i*1.7)*jit;g.fillCircle(X(ox+(rr+w)*sx*Math.cos(a)),Y(oy+(rr+w)*sy*Math.sin(a)),R(cr+(i%2?3:0)),col);}
+    g.fillEllipse(X(ox),Y(oy),R(rr*sx),R(rr*sy),col);}
+  g.fillEllipse(X(0),Y(46*sy),R(38),R(22*sy),P.belly);
+  /* 目：寄り目の白目 2 つ */
+  const ey=-16*sy;
+  for(const s of [-1,1]){const ex=s*20;
+    if(state==='happy'){g.fillArc(X(ex),Y(ey+6),R(9),R(14),200,340,P.ink);continue;}
+    if(state==='sleep'){g.fillArc(X(ex),Y(ey-4),R(9),R(13),20,160,P.ink);continue;}
+    g.fillCircle(X(ex),Y(ey),R(eyeR+3),furD);g.fillCircle(X(ex),Y(ey),R(eyeR),P.white);
+    if(state==='error'){g.drawWideLine(X(ex-9),Y(ey-9),X(ex+9),Y(ey+9),R(3),P.ink);g.drawWideLine(X(ex+9),Y(ey-9),X(ex-9),Y(ey+9),R(3),P.ink);continue;}
+    if(blink){g.fillCircle(X(ex),Y(ey),R(eyeR),fur);g.drawWideLine(X(ex-12),Y(ey),X(ex+12),Y(ey),R(3),P.ink);continue;}
+    g.fillCircle(X(ex+gx-s*3),Y(ey+gy),R(pupR),P.ink);g.fillCircle(X(ex+gx-s*3-3),Y(ey+gy-4),R(3),P.white);
+  }
+  /* 口：出っ歯が 1 本 */
+  const my=22*sy;
+  if(state==='speak'){const op=4+17*voice;g.fillEllipse(X(0),Y(my+4),R(15),R(op),P.ink);if(op>11)g.fillEllipse(X(0),Y(my+4+op*.45),R(9),R(op*.4),P.tongue);g.fillRoundRect(X(-5),Y(my+4-op),R(10),R(8),R(2),P.white);}
+  else if(state==='happy'){g.fillArc(X(0),Y(my-2),0,R(20),0,180,P.ink);g.fillEllipse(X(0),Y(my+11),R(10),R(6),P.tongue);g.fillRoundRect(X(-5),Y(my-2),R(10),R(8),R(2),P.white);}
+  else if(state==='rec'||state==='approve'){g.fillCircle(X(0),Y(my+5),R(6),P.ink);}
+  else if(state==='think'){g.drawWideLine(X(-4),Y(my+5),X(12),Y(my+2),R(3),P.ink);}
+  else if(state==='error'){for(let k=0;k<4;k++)g.drawWideLine(X(-15+k*8),Y(my+(k%2?2:9)),X(-7+k*8),Y(my+(k%2?9:2)),R(2.5),P.ink);}
+  else if(state==='sleep'){g.fillCircle(X(0),Y(my+2),R(4),P.ink);}
+  else{g.fillArc(X(0),Y(my-5),R(11),R(16),20,160,P.ink);g.fillRoundRect(X(-5),Y(my+7),R(10),R(9),R(2),P.white);}
+  /* 状態ごとの小物 */
+  if(o.nofx)return;
+  if(state==='rec')fxSound(g,bx,by,S(104),scale,voice,SC.rec);
+  if(state==='asr'){const on=Math.floor(t/200)%3;for(let k=0;k<3;k++)g.fillCircle(X(-24+k*24),Y(118),R(k===on?8:5),SC.asr);}
+  if(state==='think')fxThink(g,X(70),Y(-74),scale,t,SC.think);
+  if(state==='approve')fxBang(g,X(92),Y(-80),R(22+2*beat),SC.approve,INK);
+  if(state==='error'){fxDrop(g,X(-92),Y(-40+((t/9)%30)),R(8),'#6EC3FF');}
+  if(state==='sleep')fxZ(g,X(58),Y(-58),scale,t,P.z);
+  if(state==='notify')fxBell(g,X(92),Y(-76),R(17),SC.notify,INK,t);
+  if(state==='happy'){const k=.6+.4*Math.abs(beat);fxStar(g,X(-104),Y(-70),R(16*k),SC.notify);fxStar(g,X(108),Y(-46),R(20*(1.6-k)),SC.notify);fxStar(g,X(96),Y(-104),R(9),P.white);}
+}
+
+/* ================================================================
+ * 3. キャラクター B「ぷくもち」— 白いおもち。のびる・とける・ふくらむ
+ *    単位：底の半幅 86・高さ 132。楕円を 7 枚重ねて、上へいくほど横へずらす
+ * ================================================================ */
+function drawMochi(g,cx,cy,scale,state,t,voice,blink,o){
+  o=o||{};const P=o.dim?PALD.B:PAL.B,S=v=>v*scale;
+  const beat=Math.sin(t/210),drift=Math.sin(t/410),slow=Math.sin(t/900);
+  let h=1,w=1,lean=0,lift=0,arm=0,body=P.body,shade=P.shade,puff=0,puffCol=null,puffKind='';
+  switch(state){
+    case 'idle':h=1+.03*slow;w=1-.02*slow;lean=3*drift;break;
+    case 'rec':h=1.2+.02*beat;w=.86;lean=8;break;
+    case 'asr':h=1.06;lean=11*Math.sin(t/150);break;
+    case 'think':{lean=-8+3*drift;const p=o.puff!=null?o.puff:(t%6000)/6000;puff=10+38*p;puffKind=p>.94?'pop':'dots';break;}
+    case 'speak':h=1+.09*voice;w=1-.03*voice;lean=2*drift;break;
+    case 'approve':h=1.13;w=.93;lean=1.8*Math.sin(t/42);arm=1;puff=24+2*beat;puffCol=SC.approve;puffKind='bang';break;
+    case 'error':h=.56+.02*Math.sin(t/60);w=1.34;lean=5*Math.sin(t/36);body=P.sick;shade=P.sickD;break;
+    case 'sleep':h=.7+.04*slow;w=1.17-.02*slow;break;
+    case 'notify':{const k=Math.max(0,Math.sin(t/260));lift=-14*k;h=1+.06*k;puff=20+3*beat;puffCol=SC.notify;puffKind='dot';break;}
+    case 'happy':{const b=Math.abs(Math.sin(t/190));lift=-26*b;h=.84+.3*b;w=1.1-.16*b;arm=1;break;}
+  }
+  const base=cy+S(72+lift),H=132*h,W=86*w,ryB=26*clamp(h,.55,1),ryT=44*clamp(h,.55,1.1),N=7;
+  if(o.shadow){const k=clamp(1+lift/70,.5,1);g.fillEllipse(cx,cy+S(74),S(100*w*k),S(9*k),o.shadow);}
+  const layer=f=>({x:cx+S(lean*f*f),y:base-S(lerp(ryB,H-ryT,f)),rx:S(lerp(W,56*w,f*f)),ry:S(lerp(ryB,ryT,f))});
+  const mid=layer(.45),top=layer(1);
+  /* 手：横の小さなこぶ */
+  for(const s of [-1,1]){const ax=mid.x+s*(mid.rx+S(2+arm*5)),ay=mid.y-S(arm*(26+6*beat));g.fillCircle(ax+1,ay+2,S(12),shade);g.fillCircle(ax,ay,S(10),body);}
+  for(let pass=0;pass<2;pass++){const col=pass?body:shade,ox=pass?-S(2):0,oy=pass?-S(3):0,d=pass?S(4):0;
+    g.fillEllipse(cx+ox,base-S(pass?12:9)+0,S(W*1.12)-d,S(pass?9:11),col);
+    for(let i=0;i<N;i++){const L=layer(i/(N-1));g.fillEllipse(L.x+ox,L.y+oy,L.rx-d,L.ry-d*.7,col);}}
+  /* 焦げ目（頭のてっぺん） */
+  g.fillEllipse(top.x-S(4),top.y-top.ry*.64,S(30*w),top.ry*.2,P.toast);g.fillEllipse(top.x-S(9),top.y-top.ry*.7,S(14*w),top.ry*.1,P.toastD);
+  /* 顔：離れた小さな目 */
+  const fx=top.x,fy=top.y+S(6),X=v=>fx+S(v),Y=v=>fy+S(v),R=v=>Math.max(1,S(v));
+  for(const s of [-1,1]){const ex=s*27;
+    if(state==='happy'){g.fillArc(X(ex),Y(4),R(6),R(10),200,340,P.ink);}
+    else if(state==='sleep'){g.fillArc(X(ex),Y(-5),R(6),R(9.5),20,160,P.ink);}
+    else if(state==='error'){g.drawWideLine(X(ex-s*8),Y(-7),X(ex+s*5),Y(0),R(2.6),P.ink);g.drawWideLine(X(ex-s*8),Y(7),X(ex+s*5),Y(0),R(2.6),P.ink);}
+    else if(blink){g.drawWideLine(X(ex-7),Y(0),X(ex+7),Y(0),R(2.6),P.ink);}
+    else{const r=state==='rec'||state==='approve'?9:7,ox=state==='think'?-4:state==='asr'?4*Math.sign(Math.sin(t/520)):0,oy=state==='think'?-4:0;
+      g.fillCircle(X(ex+ox),Y(oy),R(r),P.ink);g.fillCircle(X(ex+ox-2),Y(oy-3),R(2.4),P.body);}
+  }
+  if(state==='speak'){const op=3+12*voice;g.fillEllipse(X(0),Y(13),R(9),R(op),P.ink);if(op>9)g.fillEllipse(X(0),Y(13+op*.45),R(5),R(op*.4),P.tongue);}
+  else if(state==='happy'){g.fillArc(X(0),Y(6),0,R(12),0,180,P.ink);g.fillEllipse(X(0),Y(14),R(6),R(3.5),P.tongue);}
+  else if(state==='rec'||state==='approve'){g.fillCircle(X(0),Y(12),R(4.5),P.ink);}
+  else if(state==='error'){for(let k=0;k<4;k++)g.drawWideLine(X(-12+k*6),Y(k%2?9:14),X(-6+k*6),Y(k%2?14:9),R(2),P.ink);}
+  else if(state==='sleep'){g.fillCircle(X(0),Y(10),R(3),P.ink);const r=R(7+7*(.5+.5*Math.sin(t/800)));g.fillArc(X(13)+r*.5,Y(8)+r*.3,Math.max(1,r-R(2)),r,0,360,'#9AD8FF');}
+  else if(state==='think'){g.drawWideLine(X(-2),Y(12),X(8),Y(10),R(2.4),P.ink);}
+  else{g.fillArc(X(0),Y(5),R(5),R(8.5),20,160,P.ink);}
+  /* ふくらみ（風船）：考えるほど大きくなり、はじけると答え */
+  if(puff>0&&!o.nofx){const ax=top.x+S(28),ay=top.y-top.ry*.82,r=S(puff),px=ax+r*.62,py=ay-r*.86,col=puffCol||body;
+    if(puffKind==='pop'){for(let k=0;k<8;k++){const a=k*TAU/8;g.drawWideLine(px+Math.cos(a)*r*.7,py+Math.sin(a)*r*.7,px+Math.cos(a)*r*1.15,py+Math.sin(a)*r*1.15,R(3),SC.happy);}}
+    else{g.fillCircle(ax,ay,R(8),puffCol?col:shade);g.fillCircle(px,py,r,puffCol?mul(col,.72):shade);g.fillCircle(px-S(1),py-S(2),r-R(3),col);
+      if(puffKind==='dots'){const on=Math.floor(t/320)%3;for(let k=0;k<3;k++)g.fillCircle(px+(k-1)*r*.42,py,Math.max(1,r*(k===on?.15:.1)),SC.think);}
+      if(puffKind==='bang'){g.fillRoundRect(px-r*.12,py-r*.56,r*.26,r*.66,r*.12,INK);g.fillCircle(px,py+r*.42,r*.14,INK);}
+      if(puffKind==='dot'){g.fillCircle(px,py,r*.34,INK);if(Math.floor(t/260)%2){g.fillArc(px,py,r+S(4),r+S(7),-40,40,col);g.fillArc(px,py,r+S(4),r+S(7),140,220,col);}}}}
+  if(o.nofx)return;
+  if(state==='rec')fxSound(g,cx,top.y+S(10),S(96),scale,voice,SC.rec);
+  if(state==='asr'){const on=Math.floor(t/200)%3;for(let k=0;k<3;k++)g.fillCircle(cx+S(-24+k*24),cy+S(104),R(k===on?8:5),SC.asr);}
+  if(state==='error')fxDrop(g,cx-S(116),cy+S(10+((t/9)%26)),R(8),'#6EC3FF');
+  if(state==='sleep')fxZ(g,cx+S(74),cy+S(-8),scale,t,P.z);
+  if(state==='happy'){const k=.6+.4*Math.abs(beat);fxStar(g,cx-S(112),cy-S(60),R(16*k),SC.notify);fxStar(g,cx+S(112),cy-S(40),R(20*(1.6-k)),SC.notify);fxStar(g,cx+S(92),cy-S(104),R(9),'#FFFFFF');}
+}
+
+/* ================================================================
+ * 4. キャラクター C「くるり」— ふじ色の子ねこ。しっぽが縁をのびて輪になる
+ *    単位：頭の楕円 80×68。耳は三角、しっぽは弧（fillArc）
+ * ================================================================ */
+function drawKururi(g,cx,cy,scale,state,t,voice,blink,o){
+  o=o||{};const P=o.dim?PALD.C:PAL.C,S=v=>v*scale;
+  const beat=Math.sin(t/210),drift=Math.sin(t/410),slow=Math.sin(t/900);
+  let dx=0,dy=0,eL=[-60,-112],eR=[60,-112],fur=P.fur,furD=P.furD,puffed=false,wag=12*drift,spin=false,eyeRx=10,eyeRy=14,gx=0,gy=0,paws=0;
+  switch(state){
+    case 'idle':{dy=2*slow;const p=t%5800;if(p<300)eR=[60+10*Math.sin(p/300*Math.PI),-112+14*Math.sin(p/300*Math.PI)];if(p>3600&&p<4500)gx=-4;else if(p>4600&&p<5400)gx=4;break;}
+    case 'rec':eL=[-46,-128+2*beat];eR=[46,-128-2*beat];eyeRx=12;eyeRy=17;dy=-3;wag=0;break;
+    case 'asr':{const s=Math.sin(t/170);eL=[-58-8*s,-116+8*s];eR=[58-8*s,-116-8*s];gx=4*Math.sign(Math.sin(t/520));dy=4*Math.abs(s);break;}
+    case 'think':dx=4*drift;eL=[-70,-104];eR=[64,-116];gx=3;gy=-5;spin=true;paws=1;break;
+    case 'speak':dy=-4*voice;wag=18*Math.sin(t/160);break;
+    case 'approve':eL=[-50,-122];eR=[50,-122];dx=1.5*Math.sin(t/42);eyeRx=15;eyeRy=17;wag=0;paws=2;break;
+    case 'error':dx=4*Math.sin(t/36);eL=[-112,-58];eR=[112,-58];fur=P.sick;furD=P.sickD;puffed=true;wag=0;break;
+    case 'sleep':dy=14+2*slow;eL=[-82,-86];eR=[82,-86];wag=0;break;
+    case 'notify':{const h=Math.max(0,Math.sin(t/260));dy=-12*h;eL=[-54,-120];eR=[54+8*beat,-122];wag=24*beat;break;}
+    case 'happy':{const b=Math.abs(Math.sin(t/190));dy=-24*b;eL=[-58,-116-6*b];eR=[58,-116-6*b];wag=30*Math.sin(t/80);break;}
+  }
+  const bx=cx+S(dx),by=cy+S(dy),X=v=>bx+S(v),Y=v=>by+S(v),R=v=>Math.max(1,S(v));
+  if(o.shadow){const k=clamp(1+dy/70,.5,1.05);g.fillEllipse(cx,cy+S(98),R(76*k),R(9*k),o.shadow);}
+  /* しっぽ：弧 1 本＋先の丸。考え中はくるくる回る */
+  {const tx=X(56),ty=cy+S(62),a1=100,a0=spin?a1-300+((t/6)%360)*0:-110+wag;
+    if(spin){const a=(t/4)%360;g.fillArc(tx,ty,R(26),R(42),a,a+250,furD);g.fillCircle(tx+Math.cos(rad(a))*S(34),ty+Math.sin(rad(a))*S(34),R(12),P.tip);}
+    else{g.fillArc(tx,ty,R(26),R(42),a0,a1,furD);g.fillCircle(tx+Math.cos(rad(a0))*S(34),ty+Math.sin(rad(a0))*S(34),R(12),P.tip);}}
+  /* 体と前足 */
+  g.fillEllipse(X(0),cy+S(64),R(48),R(30),furD);g.fillEllipse(X(-2),cy+S(62),R(44),R(27),fur);g.fillEllipse(X(0),cy+S(70),R(24),R(18),P.muz);
+  /* 耳：三角。先の位置を状態で動かす（立つ・寝る・横に倒れる） */
+  for(const e of [[-1,eL],[1,eR]]){const s=e[0],tp=e[1],a=[s*68,-28],b=[s*16,-60];
+    g.fillTriangle(X(a[0]),Y(a[1]),X(b[0]),Y(b[1]),X(tp[0]),Y(tp[1]),furD);
+    const m=[(a[0]+b[0]+tp[0])/3,(a[1]+b[1]+tp[1])/3],q=p=>[lerp(m[0],p[0],.58),lerp(m[1],p[1],.58)],a2=q(a),b2=q(b),t2=q(tp);
+    g.fillTriangle(X(a2[0]),Y(a2[1]+6),X(b2[0]),Y(b2[1]+6),X(t2[0]),Y(t2[1]+6),P.inner);}
+  /* 毛の逆立ち（エラーのときだけ） */
+  if(puffed)for(let i=0;i<14;i++){const a=i*TAU/14+.2,j=1+.12*Math.sin(t/50+i*2);g.fillTriangle(X(Math.cos(a-.16)*76),Y(Math.sin(a-.16)*64),X(Math.cos(a+.16)*76),Y(Math.sin(a+.16)*64),X(Math.cos(a)*104*j),Y(Math.sin(a)*90*j),furD);}
+  /* ほおの毛 */
+  for(const s of [-1,1])g.fillTriangle(X(s*70),Y(4),X(s*100),Y(20),X(s*66),Y(36),furD);
+  g.fillEllipse(X(0),Y(0),R(80),R(68),furD);g.fillEllipse(X(-2),Y(-3),R(76),R(64),fur);
+  g.fillEllipse(X(0),Y(24),R(36),R(25),P.muz);
+  /* ひげ */
+  for(const s of [-1,1]){g.drawWideLine(X(s*44),Y(22),X(s*74),Y(16),R(1.3),P.muz);g.drawWideLine(X(s*44),Y(30),X(s*72),Y(34),R(1.3),P.muz);}
+  /* 目 */
+  const ey=-10;
+  for(const s of [-1,1]){const ex=s*33;
+    if(state==='happy'){g.fillArc(X(ex),Y(ey+6),R(8),R(13),200,340,P.ink);}
+    else if(state==='sleep'){g.fillArc(X(ex),Y(ey-4),R(8),R(12),20,160,P.ink);}
+    else if(state==='error'){g.drawWideLine(X(ex-s*10),Y(ey-8),X(ex+s*6),Y(ey),R(3),P.ink);g.drawWideLine(X(ex-s*10),Y(ey+8),X(ex+s*6),Y(ey),R(3),P.ink);}
+    else if(blink||(state==='think'&&s===-1)){g.drawWideLine(X(ex-10),Y(ey+2),X(ex+10),Y(ey+2),R(3),P.ink);}
+    else{g.fillEllipse(X(ex+gx),Y(ey+gy),R(eyeRx),R(eyeRy),P.ink);g.fillCircle(X(ex+gx-3),Y(ey+gy-6),R(state==='approve'?5:4),P.white);
+      if(state==='approve')g.fillCircle(X(ex+gx+5),Y(ey+gy+6),R(3),P.white);}
+  }
+  /* 鼻と口 */
+  g.fillTriangle(X(-6),Y(10),X(6),Y(10),X(0),Y(17),P.inner);
+  if(state==='speak'){const op=2+13*voice;g.fillEllipse(X(0),Y(24+op*.5),R(9),R(op),P.ink);if(op>9)g.fillEllipse(X(0),Y(24+op*.95),R(5),R(op*.38),P.tongue);}
+  else if(state==='happy'){g.fillArc(X(0),Y(20),0,R(13),0,180,P.ink);g.fillEllipse(X(0),Y(28),R(6),R(4),P.tongue);}
+  else if(state==='rec'){g.fillCircle(X(0),Y(26),R(4.5),P.ink);}
+  else if(state==='error'){for(let k=0;k<4;k++)g.drawWideLine(X(-12+k*6),Y(k%2?22:28),X(-6+k*6),Y(k%2?28:22),R(2),P.ink);}
+  else{g.fillArc(X(-7),Y(17),R(4.5),R(7.5),10,170,P.ink);g.fillArc(X(7),Y(17),R(4.5),R(7.5),10,170,P.ink);}
+  /* 前足 */
+  if(paws===1){g.fillCircle(X(-18),cy+S(88),R(11),P.muz);g.fillCircle(X(22),Y(46),R(12),furD);g.fillCircle(X(21),Y(45),R(10),P.muz);}
+  else if(paws===2){g.fillCircle(X(-56),Y(56),R(13),furD);g.fillCircle(X(-56),Y(55),R(11),P.muz);g.fillCircle(X(56),Y(56),R(13),furD);g.fillCircle(X(56),Y(55),R(11),P.muz);}
+  else if(state!=='sleep'){g.fillCircle(X(-18),cy+S(88),R(11),P.muz);g.fillCircle(X(18),cy+S(88),R(11),P.muz);}
+  if(o.nofx)return;
+  if(state==='rec')fxSound(g,bx,by,S(108),scale,voice,SC.rec);
+  if(state==='asr'){const on=Math.floor(t/200)%3;for(let k=0;k<3;k++)g.fillCircle(cx+S(-24+k*24),cy+S(124),R(k===on?8:5),SC.asr);}
+  if(state==='think')fxThink(g,X(-84),Y(-84),scale,t,SC.think);
+  if(state==='approve')fxBang(g,X(96),Y(-84),R(22+2*beat),SC.approve,INK);
+  if(state==='error')fxDrop(g,X(-112),Y(-56+((t/9)%30)),R(8),'#6EC3FF');
+  if(state==='sleep')fxZ(g,X(70),Y(-52),scale,t,P.z);
+  if(state==='notify')fxBell(g,X(98),Y(-82),R(17),SC.notify,INK,t);
+  if(state==='happy'){const k=.6+.4*Math.abs(beat);fxStar(g,X(-112),Y(-64),R(16*k),SC.notify);fxStar(g,X(114),Y(-34),R(20*(1.6-k)),SC.notify);fxStar(g,X(104),Y(-96),R(9),P.white);}
+}
+
+/* ================================================================
+ * 5. アイコン（全部 図形。フォントに無い記号を使わない）。24 の枠が基準
+ * ================================================================ */
+function icon(g,n,x,y,s,c,bg){
+  const u=s/24,R=v=>v*u,W=(a,b,d,e,r)=>g.drawWideLine(x+R(a),y+R(b),x+R(d),y+R(e),Math.max(.8,R(r)),c);
+  switch(n){
+    case 'mic':g.fillRoundRect(x-R(4.5),y-R(11),R(9),R(15),R(4.5),c);g.fillArc(x,y-R(1),R(7),R(9),0,180,c);g.fillRect(x-R(1),y+R(7),R(2),R(4),c);g.fillRoundRect(x-R(5),y+R(10),R(10),R(2),R(1),c);break;
+    case 'wifi':g.fillCircle(x,y+R(8),R(2.2),c);for(let k=1;k<=3;k++)g.fillArc(x,y+R(8),R(5.2*k),R(5.2*k+2.4),228,312,c);break;
+    case 'wifiOff':g.fillCircle(x,y+R(8),R(2.2),c);for(let k=1;k<=3;k++)g.fillArc(x,y+R(8),R(5.2*k),R(5.2*k+2.4),228,312,c);g.drawWideLine(x-R(10),y-R(10),x+R(10),y+R(10),R(2.6),bg);W(-9,-9,9,9,1.3);break;
+    case 'batt':g.fillRoundRect(x-R(11),y-R(6),R(20),R(12),R(2.5),c);g.fillRect(x+R(9),y-R(2.5),R(3),R(5),c);g.fillRect(x-R(9),y-R(4),R(16),R(8),bg);g.fillRect(x-R(8),y-R(3),R(10),R(6),c);break;
+    case 'bell':g.fillRoundRect(x-R(7),y-R(9),R(14),R(14),R(7),c);g.fillRect(x-R(7),y-R(2),R(14),R(7),c);g.fillRoundRect(x-R(10),y+R(4),R(20),R(3.4),R(1.7),c);g.fillCircle(x,y+R(9.5),R(2.4),c);g.fillCircle(x,y-R(10),R(1.8),c);break;
+    case 'check':W(-8,1,-2,7,2.2);W(-2,7,9,-6,2.2);break;
+    case 'cross':W(-7,-7,7,7,2.2);W(7,-7,-7,7,2.2);break;
+    case 'gear':for(let k=0;k<8;k++){const a=k*TAU/8;g.drawWideLine(x+Math.cos(a)*R(6),y+Math.sin(a)*R(6),x+Math.cos(a)*R(10),y+Math.sin(a)*R(10),R(2.2),c);}g.fillCircle(x,y,R(7.5),c);g.fillCircle(x,y,R(3.2),bg);break;
+    case 'sun':g.fillCircle(x,y,R(5.2),c);for(let k=0;k<8;k++){const a=k*TAU/8;g.drawWideLine(x+Math.cos(a)*R(8.5),y+Math.sin(a)*R(8.5),x+Math.cos(a)*R(11),y+Math.sin(a)*R(11),R(1.4),c);}break;
+    case 'speaker':g.fillRect(x-R(10),y-R(4),R(5),R(8),c);g.fillTriangle(x-R(6),y-R(4),x,y-R(10),x,y+R(10),c);g.fillTriangle(x-R(6),y-R(4),x-R(6),y+R(4),x,y+R(10),c);g.fillArc(x+R(1),y,R(4.5),R(6.6),-48,48,c);g.fillArc(x+R(1),y,R(8.6),R(10.8),-48,48,c);break;
+    case 'moon':g.fillCircle(x,y,R(9.5),c);g.fillCircle(x+R(4.5),y-R(3.5),R(8),bg);break;
+    case 'chip':g.fillRoundRect(x-R(7.5),y-R(7.5),R(15),R(15),R(2.5),c);g.fillRect(x-R(3.5),y-R(3.5),R(7),R(7),bg);for(const k of [-4.5,0,4.5]){g.fillRect(x+R(k)-R(1),y-R(11),R(2),R(3.5),c);g.fillRect(x+R(k)-R(1),y+R(7.5),R(2),R(3.5),c);g.fillRect(x-R(11),y+R(k)-R(1),R(3.5),R(2),c);g.fillRect(x+R(7.5),y+R(k)-R(1),R(3.5),R(2),c);}break;
+    case 'voice':[6,14,20,12,7].forEach((h,i)=>g.fillRoundRect(x+R(-10+i*4.6),y-R(h/2),R(2.8),R(h),R(1.4),c));break;
+    case 'speed':W(-9,-7,-2,0,2);W(-2,0,-9,7,2);W(1,-7,8,0,2);W(8,0,1,7,2);break;
+    case 'info':g.fillCircle(x,y,R(10.5),c);g.fillCircle(x,y-R(5.2),R(1.9),bg);g.fillRoundRect(x-R(1.7),y-R(1.6),R(3.4),R(8.4),R(1.6),bg);break;
+    case 'usb':g.fillRoundRect(x-R(6),y-R(4),R(12),R(13),R(2.5),c);g.fillRect(x-R(4),y-R(10),R(2.6),R(6),c);g.fillRect(x+R(1.4),y-R(10),R(2.6),R(6),c);break;
+    case 'pc':g.fillRoundRect(x-R(11),y-R(10),R(22),R(15),R(2.5),c);g.fillRect(x-R(9),y-R(8),R(18),R(11),bg);g.fillRect(x-R(1.8),y+R(5),R(3.6),R(3.5),c);g.fillRoundRect(x-R(7),y+R(8),R(14),R(2.6),R(1.3),c);break;
+    case 'home':g.fillTriangle(x-R(11),y-R(1),x,y-R(11),x+R(11),y-R(1),c);g.fillRect(x-R(7.5),y-R(2),R(15),R(11.5),c);g.fillRect(x-R(2.4),y+R(3),R(4.8),R(6.6),bg);break;
+    case 'chevL':W(4,-8,-4,0,2);W(-4,0,4,8,2);break;
+    case 'chevR':W(-4,-8,4,0,2);W(4,0,-4,8,2);break;
+    case 'play':g.fillTriangle(x-R(6),y-R(9),x-R(6),y+R(9),x+R(9),y,c);break;
+    case 'stop':g.fillRoundRect(x-R(7),y-R(7),R(14),R(14),R(2.5),c);break;
+    case 'news':g.fillRoundRect(x-R(10),y-R(9),R(20),R(18),R(2.5),c);g.fillRect(x-R(7),y-R(6),R(6),R(5),bg);g.fillRect(x+R(1),y-R(6),R(6),R(1.8),bg);g.fillRect(x+R(1),y-R(2.8),R(6),R(1.8),bg);g.fillRect(x-R(7),y+R(1.6),R(14),R(1.8),bg);g.fillRect(x-R(7),y+R(4.8),R(14),R(1.8),bg);break;
+    case 'map':W(-7,6,0,-7,1.2);W(0,-7,8,4,1.2);W(-7,6,8,4,1.2);g.fillCircle(x-R(7),y+R(6),R(3.4),c);g.fillCircle(x,y-R(7),R(4),c);g.fillCircle(x+R(8),y+R(4),R(3),c);break;
+    case 'pulse':W(-11,1,-5,1,1.5);W(-5,1,-2,-8,1.5);W(-2,-8,2,8,1.5);W(2,8,5,1,1.5);W(5,1,11,1,1.5);break;
+    case 'face':g.fillCircle(x,y+R(1),R(9.5),c);g.fillCircle(x-R(6),y-R(8),R(3.5),c);g.fillCircle(x+R(6),y-R(8),R(3.5),c);g.fillCircle(x-R(3.4),y,R(1.7),bg);g.fillCircle(x+R(3.4),y,R(1.7),bg);break;
+    case 'key':g.fillCircle(x-R(5),y,R(5.6),c);g.fillCircle(x-R(5),y,R(2.2),bg);g.fillRect(x-R(1),y-R(1.4),R(12),R(2.8),c);g.fillRect(x+R(6),y,R(2.2),R(4.5),c);g.fillRect(x+R(9.4),y,R(1.8),R(3.4),c);break;
+    case 'pin':g.fillCircle(x,y-R(3),R(7),c);g.fillTriangle(x-R(6),y+R(.5),x+R(6),y+R(.5),x,y+R(11),c);g.fillCircle(x,y-R(3),R(2.6),bg);break;
+    case 'dots':for(const k of [-1,0,1])g.fillCircle(x+R(k*7.5),y,R(2.8),c);break;
+  }
+}
+
+/* ================================================================
+ * 6. 画面。機種（sw=StopWatch 466 の丸 / cs=CoreS3 320×240）と方向ごとの置き場所
+ * ================================================================ */
+const TH={
+  A:{key:'A',name:'もじゃまる',draw:drawMoja,accent:'#6FD9A8',
+     sw:{bg:'#000000',fg:'#FFFFFF',dim:'#8A939C',panel:'#182420',line:'#22312B',shadow:'#0B1411'},
+     cs:{bg:'#0F2731',bg0:'#143541',bg1:'#0A1B23',fg:'#FFFFFF',dim:'#93ABB2',panel:'#1F4654',line:'#1C3D49',shadow:'#081419',
+         stage:[92,118,.76],time:[230,24],wifi:[278,24],batt:[302,24],badge:[246,74],mic:[246,154,34],
+         pill:[246,40],sub:[246,76],meter:[246,122],stop:[246,192],
+         speak:{ch:[84,78,.56],pill:[246,34],stop:[246,96],tri:84}}},
+  B:{key:'B',name:'ぷくもち',draw:drawMochi,accent:'#FFC27A',
+     sw:{bg:'#000000',fg:'#FFFFFF',dim:'#8D92A3',panel:'#1B1E2C',line:'#262A3C',shadow:'#0D0F18'},
+     cs:{bg:'#2F8B77',bg0:'#3A9C86',bg1:'#256F5F',fg:'#FFFFFF',dim:'#CDEDE4',panel:'#1D5C4F',line:'#2A7C6A',shadow:'#1F6657',
+         stage:[160,126,.7],time:[46,24],wifi:[272,24],batt:[298,24],badge:[46,204],mic:[274,198,30],
+         pill:[160,24],sub:[282,24],meter:[44,204],stop:[274,204],
+         speak:{ch:[160,90,.52],pill:[76,26],stop:[274,30],tri:160}}},
+  C:{key:'C',name:'くるり',draw:drawKururi,accent:'#B6A0FF',
+     sw:{bg:'#000000',fg:'#FFFFFF',dim:'#8F8AA3',panel:'#1D1930',line:'#2B2545',shadow:'#0E0B19'},
+     cs:{bg:'#FFEFD0',bg0:'#FFF5DE',bg1:'#FFE4B8',fg:'#2B2140',dim:'#8A7A96',panel:'#FFFFFF',line:'#EBD3A6',shadow:'#EBCB96',
+         stage:[230,112,.74],time:[52,24],wifi:[100,24],batt:[124,24],badge:[76,74],mic:[76,154,34],
+         pill:[76,40],sub:[76,76],meter:[76,122],stop:[76,186],
+         speak:{ch:[238,74,.54],pill:[76,34],stop:[76,96],tri:238}}}
+};
+const CX=233,CY=233;
+function chr(g,D,x,y,s,state,t,o){TH[D].draw(g,x,y,s,state,t,state==='speak'?fakeVoice(t):state==='rec'?micLevel(t)*(o&&o.quiet?.6:1):0,blinkAt(t,D.charCodeAt(0)),o);}
+function pill(g,x,y,label,ic,col,font,ink){const f=font||'J20',h=f==='J16'?32:38,tw=g.textWidth(label,f),iw=ic?(f==='J16'?24:28):0,w=tw+iw+26;
+  g.fillRoundRect(x-w/2,y-h/2,w,h,h/2,col);if(ic)icon(g,ic,x-w/2+13+iw/2-2,y,f==='J16'?18:22,ink||INK,col);g.drawString(label,x-w/2+13+iw,y,f,ink||INK,'l');return w;}
+function keycap(g,x,y,ch,th){g.fillCircle(x,y,13,th.dim);g.drawString(ch,x,y,'D18',th.bg,'c');}
+function badge(g,x,y,n,th){g.fillRoundRect(x-34,y-22,68,44,22,SC.approve);icon(g,'bell',x-13,y,22,INK,SC.approve);g.drawString(String(n),x+14,y,'D24',INK,'c');}
+function pips(g,x,y,v,max,on,off){for(let i=0;i<max;i++)g.fillRoundRect(x-(max*9-3)/2+i*9,y-3,6,6,3,i<v?on:off);}
+function meter(g,x,y,kind,t,col,th){
+  if(kind==='rec'){for(let i=0;i<7;i++){const h=8+34*clamp(micLevel(t-i*90)*(1-Math.abs(i-3)*.14),0,1);g.fillRoundRect(x-45+i*14,y-h/2,8,h,4,col);}}
+  else if(kind==='asr'){const p=Math.floor(t/110)%7;for(let i=0;i<7;i++)g.fillRoundRect(x-45+i*14,y-(i===p?16:6),8,i===p?32:12,4,i===p?col:th.line);}
+  else{for(let i=0;i<3;i++){const b=Math.max(0,Math.sin(t/190-i*.9));g.fillCircle(x-22+i*22,y-10*b,7,col);}}
+}
+/* 進みの見せ方：方向ごとに違う（A 足あとの点 / B 細い輪 / C しっぽ） */
+function progress(g,dev,D,th,p,col,t){
+  const ind=p<0;
+  if(dev==='sw'){
+    if(D==='A'){const N=40;for(let i=0;i<N;i++){const a=-Math.PI/2+i*TAU/N;let on=ind?((i-Math.floor(t/60))%N+N)%N<6:i/N<p;g.fillCircle(CX+Math.cos(a)*222,CY+Math.sin(a)*222,on?5:3,on?col:th.line);}}
+    else if(D==='B'){g.fillArc(CX,CY,224,229,0,360,th.line);if(ind){const a=(t/5)%360;g.fillArc(CX,CY,223,230,a,a+70,col);}else if(p>0)g.fillArc(CX,CY,223,230,-90,-90+360*p,col);}
+    else{const P=PAL.C;let a0=-90,a1=-90+360*clamp(p,0,1);if(ind){a0=(t/5)%360;a1=a0+80;}
+      if(a1-a0>2){g.fillArc(CX,CY,217,230,a0,a1,P.furD);g.fillArc(CX,CY,220,227,a0,a1,col===SC.idle?P.fur:col);}
+      const e=rad(a1);g.fillCircle(CX+Math.cos(e)*223,CY+Math.sin(e)*223,10,P.tip);}
+  }else{
+    if(D==='A'){const N=13,st=th.stage,x0=st[0]-72;for(let i=0;i<N;i++){let on=ind?((i-Math.floor(t/90))%N+N)%N<3:i/N<p;g.fillCircle(x0+i*12,229,on?4:2,on?col:th.line);}}
+    else if(D==='B'){g.fillRect(0,234,320,6,th.line);if(ind){const x=(t/4)%400-80;g.fillRect(Math.max(0,x),234,Math.min(80,320-x),6,col);}else g.fillRect(0,234,320*p,6,col);}
+    else{const P=PAL.C,w=ind?70:296*clamp(p,0,1),x0=ind?12+((t/5)%226):12;if(w>2){g.fillRoundRect(x0,222,w,13,6,P.furD);g.fillRoundRect(x0+2,225,Math.max(1,w-4),7,3,col===SC.idle?P.fur:col);}g.fillCircle(x0+w,228,9,P.tip);}
+  }
+}
+/* 要対応の縁（承認・エラー）：どの画面でも見える */
+function alertRim(g,dev,D,th,col,t){
+  const k=.72+.28*Math.abs(Math.sin(t/420)),c=mul(col,k);
+  if(dev==='sw'){if(D==='A'){for(let i=0;i<40;i++){const a=i*TAU/40;g.fillCircle(CX+Math.cos(a)*222,CY+Math.sin(a)*222,5,c);}}
+    else if(D==='B')g.fillArc(CX,CY,222,231,0,360,c);
+    else{g.fillArc(CX,CY,217,230,0,360,PAL.C.furD);g.fillArc(CX,CY,220,227,0,360,c);g.fillCircle(CX,CY-223,10,PAL.C.tip);}}
+  else{g.fillRect(0,0,320,5,c);g.fillRect(0,235,320,5,c);g.fillRect(0,0,5,240,c);g.fillRect(315,0,5,240,c);}
+}
+function bgFill(g,dev,th){if(dev==='sw')g.fillScreen(th.bg);else g.gradV(0,0,320,240,th.bg0,th.bg1);}
+function statusRow(g,th,dev,t){
+  if(dev==='sw'){g.drawString('12:34',CX,58,'D24',th.fg,'c');icon(g,'wifi',174,56,20,SC.happy,th.bg);icon(g,'batt',294,58,20,th.dim,th.bg);}
+  else{g.drawString('12:34',th.time[0],th.time[1],'D24',th.fg,'c');icon(g,'wifi',th.wifi[0],th.wifi[1]-2,18,dev==='cs'&&th.fg!=='#FFFFFF'?'#2F9E63':SC.happy,th.bg);icon(g,'batt',th.batt[0],th.batt[1],18,th.dim,th.bg);}
+}
+const CAP=['来週の定例は水曜の','午後三時に決まりました。'];
+const SET=[{ic:'sun',la:'明るさ',v:3},{ic:'speaker',la:'音量',v:4},{ic:'voice',la:'声',tx:'つむぎ'},{ic:'chip',la:'LLM',tx:'手元'},{ic:'face',la:'見た目',tx:''},{ic:'moon',la:'暗くなる',tx:'30秒'},{ic:'speed',la:'速さ',v:3},{ic:'info',la:'情報',tx:''}];
+
+const SCREENS={
+  /* ---- 待ち受け ---- */
+  idle(g,dev,D,th,t){
+    statusRow(g,th,dev,t);
+    if(dev==='sw'){
+      if(D==='C')progress(g,dev,D,th,.72,SC.idle,t);else if(D==='A')progress(g,dev,D,th,0,SC.idle,t);
+      chr(g,D,CX,D==='B'?250:244,1.06,'idle',t,{shadow:th.shadow});
+      badge(g,362,132,2,th);
+      keycap(g,186,392,'A',th);icon(g,'mic',218,392,24,th.fg,th.bg);g.drawString('話す',256,392,'J20',th.fg,'c');
+      icon(g,'chevL',22,CY,16,th.dim,th.bg);icon(g,'news',46,CY,20,th.dim,th.bg);icon(g,'map',420,CY,20,th.dim,th.bg);icon(g,'chevR',444,CY,16,th.dim,th.bg);
+    }else{
+      const s=th.stage;if(D==='C')progress(g,dev,D,th,.72,SC.idle,t);
+      chr(g,D,s[0],s[1],s[2],'idle',t,{shadow:th.shadow});
+      badge(g,th.badge[0],th.badge[1],2,th);
+      const m=th.mic;g.fillCircle(m[0],m[1],m[2],TH[D].accent);icon(g,'mic',m[0],m[1],m[2]*.95,INK,TH[D].accent);
+      if(D!=='B')g.drawString('おして話す',m[0],m[1]+m[2]+18,'J16',th.dim,'c');
+    }
+  },
+  /* ---- 暗い待ち受け（省電力） ---- */
+  dark(g,dev,D,th,t){
+    g.fillScreen('#000000');
+    if(dev==='sw'){g.drawString('12:34',CX,176,'D72','#5C6470','c');chr(g,D,CX,308,.5,'sleep',t,{dim:true});g.fillCircle(CX,404,14,mul(SC.approve,.8));g.drawString('2',CX,404,'D18',INK,'c');}
+    else{g.drawString('12:34',196,96,'D72','#5C6470','c');chr(g,D,56,176,.42,'sleep',t,{dim:true});g.fillCircle(292,206,14,mul(SC.approve,.8));g.drawString('2',292,206,'D18',INK,'c');}
+  },
+  rec(g,dev,D,th,t){talk(g,dev,D,th,t,'rec','聞いてるよ','mic','離すと送る',(t%9000)/9000*.45);},
+  asr(g,dev,D,th,t){talk(g,dev,D,th,t,'asr','聞き取り中','voice','',-1);},
+  think(g,dev,D,th,t){const sec=Math.floor((t%6000)/1000)+1;talk(g,dev,D,th,t,'think','考え中','dots',sec+' 秒',D==='B'?(t%6000)/6000:-1);},
+  /* ---- 話す（字幕はここだけ） ---- */
+  speak(g,dev,D,th,t){
+    const p=(t%7000)/7000;progress(g,dev,D,th,p,TH[D].accent,t);
+    if(dev==='sw'){
+      chr(g,D,CX,D==='B'?206:200,.92,'speak',t,{shadow:th.shadow});
+      g.drawString(CAP[0],CX,350,'J20',th.fg,'c');g.drawString(CAP[1],CX,378,'J20',th.fg,'c');
+      keycap(g,198,412,'B',th);icon(g,'stop',226,412,16,th.dim,th.bg);g.drawString('とめる',262,412,'J16',th.dim,'c');
+    }else{
+      const s=th.speak;chr(g,D,s.ch[0],s.ch[1],s.ch[2],'speak',t,{shadow:th.shadow,nofx:true});
+      pill(g,s.pill[0],s.pill[1],'話してる','speaker',TH[D].accent,'J16');
+      if(D==='B'){g.fillCircle(s.stop[0],s.stop[1],23,th.panel);icon(g,'stop',s.stop[0],s.stop[1],20,th.fg,th.panel);}
+      else{g.fillRoundRect(s.stop[0]-56,s.stop[1]-23,112,46,23,th.panel);icon(g,'stop',s.stop[0]-30,s.stop[1],18,th.fg,th.panel);g.drawString('とめる',s.stop[0]+12,s.stop[1],'J16',th.fg,'c');}
+      const by=D==='A'?150:D==='B'?156:150,bh=D==='B'?70:68;
+      g.fillTriangle(s.tri-10,by+2,s.tri+10,by+2,s.tri,by-12,th.panel);g.fillRoundRect(8,by,304,bh,14,th.panel);
+      g.drawString(CAP[0],160,by+22,'J20',th.fg,'c');g.drawString(CAP[1],160,by+48,'J20',th.fg,'c');
+    }
+  },
+  /* ---- 承認 ---- */
+  approve(g,dev,D,th,t){
+    alertRim(g,dev,D,th,SC.approve,t);
+    if(dev==='sw'){
+      chr(g,D,CX,D==='B'?112:106,.46,'approve',t,{});
+      g.drawString('「議事メモ」を',CX,196,'J24',th.fg,'c');g.drawString('上書きしていい？',CX,230,'J24',th.fg,'c');
+      g.fillCircle(148,318,52,th.panel);icon(g,'cross',148,308,34,SC.error,th.panel);g.drawString('いいえ',148,344,'J16',th.fg,'c');
+      g.fillCircle(318,318,52,SC.happy);icon(g,'check',318,308,34,INK,SC.happy);g.drawString('はい',318,344,'J16',INK,'c');
+      keycap(g,148,394,'B',th);keycap(g,318,394,'A',th);
+    }else{
+      chr(g,D,56,D==='B'?66:70,.4,'approve',t,{nofx:D!=='B'});
+      g.drawString('「議事メモ」を',112,48,'J20',th.fg,'l');g.drawString('上書きしていい？',112,78,'J20',th.fg,'l');
+      g.fillRoundRect(14,134,140,88,18,th.panel);icon(g,'cross',84,166,34,th.fg==='#FFFFFF'?SC.error:'#E0344C',th.panel);g.drawString('いいえ',84,202,'J16',th.fg,'c');
+      g.fillRoundRect(166,134,140,88,18,SC.happy);icon(g,'check',236,166,34,INK,SC.happy);g.drawString('はい',236,202,'J16',INK,'c');
+    }
+  },
+  /* ---- ニュース 1 件 ---- */
+  news(g,dev,D,th,t){
+    const acc=TH[D].accent;
+    if(dev==='sw'){
+      chr(g,D,CX,D==='B'?86:80,.34,'notify',t,{nofx:true});
+      for(let i=0;i<5;i++)g.fillCircle(CX-32+i*16,138,i===1?5:3,i===1?acc:th.line);
+      g.drawString('省電力チップを発表、',CX,188,'J24',th.fg,'c');g.drawString('来年前半に出荷へ',CX,222,'J24',th.fg,'c');
+      icon(g,'news',176,262,16,th.dim,th.bg);g.drawString('Noesis・10 分前',244,262,'J16',th.dim,'c');
+      g.fillCircle(136,340,28,th.panel);icon(g,'chevL',134,340,22,th.fg,th.panel);
+      g.fillCircle(CX,340,40,acc);icon(g,'speaker',CX-1,340,34,INK,acc);
+      g.fillCircle(330,340,28,th.panel);icon(g,'chevR',332,340,22,th.fg,th.panel);
+      g.drawString('読みあげる',CX,402,'J16',th.dim,'c');
+    }else{
+      chr(g,D,44,D==='B'?50:54,.33,'notify',t,{nofx:true});
+      for(let i=0;i<5;i++)g.fillCircle(246+i*14,20,i===1?5:3,i===1?acc:th.line);
+      icon(g,'news',100,20,16,th.dim,th.bg);g.drawString('Noesis・10 分前',114,20,'J16',th.dim,'l');
+      g.drawString('省電力チップを発表、',92,58,'J20',th.fg,'l');g.drawString('来年前半に出荷へ',92,86,'J20',th.fg,'l');
+      g.fillRoundRect(12,150,72,76,18,th.panel);icon(g,'chevL',46,188,26,th.fg,th.panel);
+      g.fillRoundRect(96,150,128,76,18,acc);icon(g,'speaker',136,188,30,INK,acc);g.drawString('読む',180,188,'J20',INK,'c');
+      g.fillRoundRect(236,150,72,76,18,th.panel);icon(g,'chevR',274,188,26,th.fg,th.panel);
+    }
+  },
+  /* ---- 設定（アイコン＋短い名前） ---- */
+  settings(g,dev,D,th,t){
+    const acc=TH[D].accent,sel=Math.floor(t/1600)%6;
+    if(dev==='sw'){
+      chr(g,D,CX,D==='B'?222:226,.36,'idle',t,{nofx:true});
+      g.fillCircle(CX-8,296,4,acc);g.fillCircle(CX+8,296,3,th.line);
+      for(let i=0;i<6;i++){const a=rad(-90+i*60),x=CX+Math.cos(a)*142,y=CY+Math.sin(a)*142,it=SET[i];
+        if(i===sel)g.fillCircle(x,y,56,acc);g.fillCircle(x,y,52,th.panel);
+        icon(g,it.ic,x,y-22,26,i===sel?acc:th.fg,th.panel);g.drawString(it.la,x,y+6,'J16',th.fg,'c');
+        if(it.v)pips(g,x,y+30,it.v,5,acc,th.line);else if(it.tx)g.drawString(it.tx,x,y+29,'J16',th.dim,'c');}
+    }else{
+      icon(g,'chevL',22,18,18,th.fg,th.bg);g.drawString('設定',44,18,'J16',th.fg,'l');g.fillCircle(286,18,4,acc);g.fillCircle(300,18,3,th.line);
+      for(let i=0;i<8;i++){const x=7+(i%4)*78,y=36+Math.floor(i/4)*100,it=SET[i],cx=x+36;
+        if(i===sel)g.fillRoundRect(x-3,y-3,78,98,16,acc);g.fillRoundRect(x,y,72,92,14,th.panel);
+        icon(g,it.ic,cx,y+26,28,i===sel?(th.fg==='#FFFFFF'?acc:PAL.C.furD):th.fg,th.panel);g.drawString(it.la,cx,y+54,'J16',th.fg,'c');
+        if(it.v)pips(g,cx,y+76,it.v,5,th.fg==='#FFFFFF'?acc:PAL.C.furD,th.line);else if(it.tx)g.drawString(it.tx,cx,y+76,'J16',th.dim,'c');}
+    }
+  },
+  /* ---- 登録の案内 ---- */
+  setup(g,dev,D,th,t){
+    const chip=(x,y,ic,ok)=>{g.fillRoundRect(x-36,y-17,72,34,17,th.panel);icon(g,ic,x-14,y,20,th.fg,th.panel);icon(g,ok?'check':'cross',x+16,y,16,ok?(th.fg==='#FFFFFF'?SC.happy:'#2F9E63'):(th.fg==='#FFFFFF'?SC.error:'#E0344C'),th.panel);};
+    const pulse=((t/14)%100)/100;
+    if(dev==='sw'){
+      pill(g,CX,70,'登録がまだです',null,SC.approve,'J20');
+      chr(g,D,138,D==='B'?170:176,.42,'idle',t,{nofx:true});
+      g.drawWideLine(196,196,300,196,3,th.dim);g.fillCircle(196+104*pulse,196,6,TH[D].accent);icon(g,'usb',248,170,26,th.fg,th.bg);
+      icon(g,'pc',338,186,66,th.fg,th.bg);
+      g.drawString('USB で PC につなぐ',CX,262,'J20',th.fg,'c');g.drawString('ControlDeck で「登録」',CX,290,'J16',th.dim,'c');
+      chip(148,332,'wifi',true);chip(CX,332,'pin',false);chip(318,332,'key',false);
+      g.fillRoundRect(CX-78,366,156,48,24,TH[D].accent);icon(g,'home',CX-42,389,22,INK,TH[D].accent);g.drawString('ホームへ',CX+16,390,'J20',INK,'c');
+    }else{
+      pill(g,78,24,'登録がまだです',null,SC.approve,'J16');
+      chr(g,D,60,D==='B'?100:106,.42,'idle',t,{nofx:true});
+      g.drawWideLine(116,122,214,122,3,th.dim);g.fillCircle(116+98*pulse,122,6,th.fg==='#FFFFFF'?TH[D].accent:PAL.C.furD);icon(g,'usb',166,98,24,th.fg,th.bg);
+      icon(g,'pc',258,108,68,th.fg,th.bg);
+      g.drawString('USB で PC につなぐ',234,25,'J16',th.fg,'c');
+      chip(46,206,'wifi',true);chip(124,206,'pin',false);chip(202,206,'key',false);
+      g.fillRoundRect(244,182,68,48,24,TH[D].accent);icon(g,'home',278,206,26,INK,TH[D].accent);
+    }
+  },
+  /* ---- エラー ---- */
+  error(g,dev,D,th,t){
+    alertRim(g,dev,D,th,SC.error,t);
+    if(dev==='sw'){
+      chr(g,D,CX,D==='B'?196:190,.95,'error',t,{shadow:th.shadow});
+      pill(g,CX,338,'つながりません','wifiOff',SC.error,'J20');
+      g.fillRoundRect(CX-80,372,160,48,24,th.panel);keycap(g,CX-50,396,'A',th);g.drawString('もういちど',CX+18,396,'J16',th.fg,'c');
+    }else{
+      const s=th.stage;chr(g,D,s[0],s[1]-(D==='B'?-8:4),s[2]*(D==='B'?.82:.92),'error',t,{shadow:th.shadow});
+      const px=D==='B'?160:th.pill[0],py=D==='B'?28:th.pill[1]+8;
+      if(D==='B'){pill(g,px,py,'つながりません','wifiOff',SC.error,'J16');g.fillRoundRect(190,180,118,48,24,th.panel);g.drawString('もういちど',249,204,'J16',th.fg,'c');}
+      else{pill(g,D==='A'?238:82,py,'つながらない','wifiOff',SC.error,'J16');g.drawString('Wi-Fi を確認',th.sub[0],th.sub[1]+16,'J16',th.dim,'c');
+        g.fillRoundRect(th.stop[0]-60,th.stop[1]-34,120,48,24,th.panel);g.drawString('もういちど',th.stop[0],th.stop[1]-10,'J16',th.fg,'c');}
+    }
+  }
+};
+/* 聞く・聞き取り・考える（字幕なし。状態の札と小さな補足だけ） */
+function talk(g,dev,D,th,t,state,label,ic,sub,p){
+  const col=SC[state];
+  if(!(D==='B'&&state==='think'))progress(g,dev,D,th,p,col,t);else progress(g,dev,D,th,-1,col,t);
+  if(dev==='sw'){
+    chr(g,D,CX,D==='B'?232:222,1.0,state,t,{shadow:th.shadow,puff:D==='B'&&state==='think'?p:null});
+    pill(g,CX,372,label,ic,col,'J20');
+    if(sub)g.drawString(sub,CX,408,'J16',th.dim,'c');
+  }else{
+    const s=th.stage;chr(g,D,s[0],s[1]+(D==='B'?10:0),s[2]*(D==='B'?.92:1),state,t,{shadow:th.shadow,quiet:true,puff:D==='B'&&state==='think'?p:null});
+    pill(g,th.pill[0],th.pill[1],label,ic,col,'J16');
+    if(sub){if(D==='B'&&state==='rec')g.drawString(sub,166,206,'J16',th.fg,'c');else g.drawString(sub,th.sub[0],th.sub[1],'J16',D==='B'?th.fg:th.dim,'c');}
+    meter(g,th.meter[0],th.meter[1],state,t,th.fg==='#FFFFFF'?col:mul(col,.8),th);
+    if(D==='B'){g.fillCircle(th.stop[0],th.stop[1],24,th.panel);icon(g,'stop',th.stop[0],th.stop[1],20,th.fg,th.panel);}
+    else{g.fillRoundRect(th.stop[0]-56,th.stop[1]-23,112,46,23,th.panel);icon(g,'stop',th.stop[0]-30,th.stop[1],18,th.fg,th.panel);g.drawString('やめる',th.stop[0]+12,th.stop[1],'J16',th.fg,'c');}
+  }
+}
+function drawScreen(g,dev,D,scr,t){const th=TH[D][dev];bgFill(g,dev,th);SCREENS[scr](g,dev,D,th,t);}
+
+/* ================================================================
+ * 7. ページの組み立て
+ * ================================================================ */
+const ST=['idle','rec','asr','think','speak','approve','error','sleep','notify','happy'];
+const ST_JA={idle:'待機',rec:'聞く',asr:'聞き取り',think:'考える',speak:'話す',approve:'承認',error:'エラー',sleep:'眠る',notify:'知らせ',happy:'喜ぶ'};
+const SCR=[['idle','待ち受け'],['dark','暗い待ち受け'],['rec','聞く'],['asr','聞き取り'],['think','考える'],['speak','話す（字幕）'],['approve','承認'],['news','ニュース'],['settings','設定'],['setup','登録の案内'],['error','エラー']];
+const INFO={
+  A:{tag:'Muse 寄り：毛むくじゃらの小さなモンスター',color:'#6FD9A8',
+     who:'ミント色の毛玉。寄り目と 1 本の出っ歯、先に毛玉のついた長い耳。おっちょこちょいで食いしんぼう、呼ばれるとすぐ耳が立つ。',
+     ux:'「耳がアンテナ」— 耳の角度で、いま何をしているかが分かる',
+     how:'耳が立つ＝聞いている／交互にぴこぴこ＝聞き取り中／片耳だけ垂れる＝考え中／声に合わせて動く＝話している／だらり＝眠い・困った。進みは縁を回る足あとの点。'},
+  B:{tag:'Dots 寄り：単純な形がそのまま動く',color:'#FFC27A',
+     who:'てっぺんに焦げ目のある白いおもち。無口でマイペース。のびる・とける・ふくらむ、と形を変えて返事をする。',
+     ux:'「ふくらみが進み具合」— 考えるほど頭の風船がふくらみ、はじけたら答え',
+     how:'背が伸びる＝聞いている／ぷるぷる揺れる＝聞き取り中／風船がふくらむ＝考え中／とろける＝困った／ぺたんこで鼻ちょうちん＝眠い。知らせも承認も風船の色と中身で出す。'},
+  C:{tag:'第 3 の案：キャラクターと表示を一体に',color:'#B6A0FF',
+     who:'大きな耳のふじ色の子ねこ。好奇心が強く、少しびびり。驚くと毛が逆立ち、耳が横に倒れる。お願いするときは目がうるうるになる。',
+     ux:'「しっぽが進みの輪」— しっぽが画面の縁をのびて、録音の残り・読み上げの進みになる',
+     how:'待ち受けではしっぽの長さ＝電池。聞くと耳が立ち、考えるとしっぽがくるくる回る。承認待ちは縁をしっぽが 1 周して琥珀色に光る。CoreS3 では下の帯になる。'}
+};
+const hp={};location.hash.slice(1).split('&').forEach(kv=>{const p=kv.split('=');if(p[0])hp[p[0]]=decodeURIComponent(p[1]||'');});
+let gState=hp.state||'idle',auto=!hp.state&&!hp.t,zoom=hp.zoom==='2'?2:1,fps=20,frozen=hp.t!=null?+hp.t:null;
+const items=[];   /* {ctx,w,h,draw(g,t),costEl} */
+function mk(w,h,parent,cls){const c=document.createElement('canvas');c.width=w;c.height=h;c.dataset.w=w;c.dataset.h=h;if(cls)c.className=cls;parent.appendChild(c);return c;}
+function el(tag,html,parent,cls){const e=document.createElement(tag);if(html!=null)e.innerHTML=html;if(cls)e.className=cls;if(parent)parent.appendChild(e);return e;}
+
+/* 状態のボタン */
+const stbtn=document.getElementById('stbtn');
+ST.forEach(s=>{const b=el('button',ST_JA[s],stbtn);b.dataset.st=s;b.onclick=()=>{gState=s;auto=false;syncUI();};});
+function syncUI(){stbtn.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.st===gState));
+  document.getElementById('auto').classList.toggle('on',auto);
+  document.getElementById('z1').classList.toggle('on',zoom===1);document.getElementById('z2').classList.toggle('on',zoom===2);
+  document.querySelectorAll('canvas.scr').forEach(c=>{c.style.width=(c.dataset.w*zoom)+'px';c.style.height=(c.dataset.h*zoom)+'px';c.classList.toggle('z2',zoom===2);});
+  document.querySelectorAll('[data-fps]').forEach(b=>b.classList.toggle('on',+b.dataset.fps===fps));}
+document.getElementById('auto').onclick=()=>{auto=!auto;syncUI();};
+document.getElementById('z1').onclick=()=>{zoom=1;syncUI();};document.getElementById('z2').onclick=()=>{zoom=2;syncUI();};
+document.querySelectorAll('[data-fps]').forEach(b=>b.onclick=()=>{fps=+b.dataset.fps;syncUI();});
+
+/* 3 つの方向のカード */
+const heroes=document.getElementById('heroes'),dirs=document.getElementById('dirs');
+for(const D of ['A','B','C']){
+  const inf=INFO[D],T=TH[D],card=el('div',null,heroes,'card');
+  const cv=mk(300,300,card);
+  const cost=el('div','',card,'cost');
+  items.push({cv,draw(g,t){g.fillScreen('#000000');chr(g,D,150,D==='B'?160:158,1.0,gState,t,{shadow:T.sw.shadow});    cost.textContent='いまの状態：'+ST_JA[gState]+' ／ 1 コマ '+(g.n-1)+' 命令';}});
+  el('span',inf.tag,card,'tag').style.background=inf.color;
+  el('h3',D+'　'+T.name,card);
+  el('p',inf.who,card);
+  el('p',inf.ux,card,'ux').style.color=inf.color;
+  el('p',inf.how,card,'dim');
+}
+/* 方向ごとの節：状態の一覧（小さく）＋画面 */
+for(const D of ['A','B','C']){
+  const T=TH[D],sec=el('section',null,dirs);sec.id='dir'+D;
+  if(hp.dir&&hp.dir!==D)sec.style.display='none';
+  el('h2',D+'　'+T.name+'　<span class="dim" style="font-size:14px;font-weight:400">'+INFO[D].ux+'</span>',sec);
+  el('h3','10 の状態（96px と 64px。小さくても読めるか）',sec);
+  const th=el('div',null,sec,'thumbs');
+  ST.forEach(s=>{const f=el('figure',null,th);const c=mk(96,96,f);items.push({cv:c,draw(g,t){g.fillScreen('#000000');chr(g,D,44,D==='B'?52:54,.34,s,t,{});}});
+    const c2=mk(64,64,f);c2.style.margin='4px auto 0';items.push({cv:c2,draw(g,t){g.fillScreen('#000000');chr(g,D,30,D==='B'?35:36,.23,s,t,{});}});
+    el('figcaption',ST_JA[s],f);});
+  el('h3','画面（実寸。左 StopWatch 466×466、右 CoreS3 320×240）',sec);
+  const tabs=el('div',null,sec,'tabs');let cur=hp.scr||'idle';
+  const pair=el('div',null,sec,'pair');
+  const dsw=el('div',null,pair,'dev'),bsw=el('span',null,dsw,'bezel-sw'),csw=mk(466,466,bsw,'scr');el('div','StopWatch（丸い有機 EL・黒地）',dsw,'cap');
+  const dcs=el('div',null,pair,'dev'),bcs=el('span',null,dcs,'bezel-cs'),ccs=mk(320,240,bcs,'scr');el('div','CoreS3（横長 LCD・タッチの的は 44px 以上）',dcs,'cap');
+  items.push({cv:csw,draw(g,t){drawScreen(g,'sw',D,cur,t);}});items.push({cv:ccs,draw(g,t){drawScreen(g,'cs',D,cur,t);}});
+  SCR.forEach(s=>{const b=el('button',s[1],tabs);b.onclick=()=>{cur=s[0];upd();};b.dataset.s=s[0];});
+  const allb=el('button','全部の画面を並べる',tabs);allb.style.marginLeft='12px';
+  const upd=()=>tabs.querySelectorAll('button[data-s]').forEach(b=>b.classList.toggle('on',b.dataset.s===cur));upd();
+  const gal=el('div',null,sec,'gallery');let galOn=false;
+  const openGal=()=>{if(galOn)return;galOn=true;allb.classList.add('on');pair.style.display='none';
+    SCR.forEach(s=>{const cell=el('div',null,gal,'cell');el('h4',s[1],cell);const p=el('div',null,cell,'pair');
+      const a=el('span',null,p,'bezel-sw'),ca=mk(466,466,a,'scr'),b=el('span',null,p,'bezel-cs'),cb=mk(320,240,b,'scr');
+      items.push({cv:ca,gal:gal,draw(g,t){drawScreen(g,'sw',D,s[0],t);}});items.push({cv:cb,gal:gal,draw(g,t){drawScreen(g,'cs',D,s[0],t);}});});syncUI();};
+  allb.onclick=()=>{if(!galOn)openGal();else{galOn=false;allb.classList.remove('on');pair.style.display='';gal.innerHTML='';for(let i=items.length-1;i>=0;i--)if(items[i].gal===gal)items.splice(i,1);}};
+  if(hp.all==='1')openGal();
+}
+syncUI();
+/* 命令の数（10 状態の最小〜最大）と、有機 EL の点灯量の目安を数える */
+(function(){const c=document.createElement('canvas');c.width=c.height=466;const g=new G(c.getContext('2d',{willReadFrequently:true}),466,466);
+  for(const D of ['A','B','C']){let mn=1e9,mx=0;for(const s of ST)for(const tt of [21000,21700,23100]){g.n=0;chr(g,D,233,233,1,s,tt,{});mn=Math.min(mn,g.n);mx=Math.max(mx,g.n);}
+    document.getElementById('c'+D).textContent=mn+'〜'+mx;
+    drawScreen(g,'sw',D,'idle',21000);const d=g.c.getImageData(0,0,466,466).data;let sum=0;for(let y=0;y<466;y++)for(let x=0;x<466;x++){if((x-233)*(x-233)+(y-233)*(y-233)>233*233)continue;const i=(y*466+x)*4;sum+=d[i]+d[i+1]+d[i+2];}
+    document.getElementById('l'+D).textContent=(sum/(765*Math.PI*233*233)*100).toFixed(1);}
+})();
+
+/* 描く輪。実機と同じく 15〜20 コマ/秒に間引く */
+let autoAt=0;
+function frame(){
+  setTimeout(frame,1000/fps);const now=performance.now();
+  const t=frozen!=null?frozen:now+20000;
+  if(auto&&now-autoAt>2600){autoAt=now;gState=ST[(ST.indexOf(gState)+1)%ST.length];syncUI();}
+  for(const it of items){if(!it.g){it.g=new G(it.cv.getContext('2d'),it.cv.width,it.cv.height);}it.g.n=0;it.draw(it.g,t);}
+  document.body.dataset.frames=(+(document.body.dataset.frames||0)+1);
+}
+frame();
+</script>
+</body>
+</html>

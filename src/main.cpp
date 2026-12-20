@@ -16,6 +16,7 @@
 #include "net.h"
 #include "rain.h"
 #include "mascot.h"
+#include "CoreS3Stage.h"
 #include "spoken_cue.h"
 // shim（正本は M5BootLoader の shim/。まるごと写した物で、ここでは直さない）
 #include "launcher_shim.h"    // 名乗り・戻る
@@ -38,9 +39,14 @@ enum class Mode { Idle, Reader, Setup, News, Map, MapList, Approve, Menu };
 
 Settings cfg;
 M5Canvas cv(&M5.Display);
+M5Canvas wide(&M5.Display);
+bool wideReady = false;
 board::Viewport viewport = board::fit(W, W);
 bool touchInViewport = false;
 Mode mode = Mode::Idle;
+bool wideWorkspace() {
+  return wideReady && (mode == Mode::Idle || mode == Mode::Menu || mode == Mode::Setup);
+}
 net::Status st;
 struct Msg { String role, text; };
 Msg msgs[MAX_MSGS];
@@ -289,6 +295,21 @@ m5::touch_detail_t touchNow() {
   m5::touch_detail_t t = M5.Touch.getDetail();
   auto logical = [](int sx, int sy, int16_t &lx, int16_t &ly) {
     launcher::touchFix(sx, sy);
+    if (wideReady && conversationRunning) {
+      lx = sx; ly = sy;
+      return board::Rect{0, 0, board::landscape::width, board::landscape::height}.contains(sx, sy);
+    }
+    if (wideWorkspace()) {
+      using namespace board::landscape;
+      if (sidePanel.contains(sx, sy)) {
+        lx = auxiliaryOffset + sx; ly = sy;
+        return true;
+      }
+      const auto pane = board::fit(height, height);
+      lx = constrain(pane.logicalX(sx), 0, W - 1);
+      ly = constrain(pane.logicalY(sy), 0, W - 1);
+      return pane.contains(sx, sy);
+    }
     const bool inside = viewport.contains(sx, sy);
     lx = constrain(viewport.logicalX(sx), 0, W - 1);
     ly = constrain(viewport.logicalY(sy), 0, W - 1);
@@ -308,7 +329,25 @@ uint32_t lastPushMs = 0;
 void present() {
   uint32_t t0 = millis();
   M5.Display.startWrite();
-  if (!board::coreS3) cv.pushSprite(0, 0);
+  if (wideWorkspace()) {
+    using namespace board::landscape;
+    wide.fillSprite(C_BG);
+    constexpr float scale = float(height) / W;
+    cv.pushRotateZoom(&wide, height / 2.0f, height / 2.0f, 0, scale, scale);
+    wide.fillRect(sidePanel.x, 0, sidePanel.w, height, 0x212D);
+    wide.setTextDatum(middle_center);
+    wide.setFont(&fonts::lgfxJapanGothicP_20);
+    wide.setTextColor(0xB59F);
+    wide.drawString(mode == Mode::Setup ? "登録" : "こむぎ", 280, 37);
+    const auto button = [](board::Rect r, const char *text) {
+      wide.fillRoundRect(r.x, r.y, r.w, r.h, 8, 0x392E);
+      wide.setTextColor(C_FG);
+      wide.drawString(text, r.x + r.w / 2, r.y + r.h / 2);
+    };
+    button(sidePrimary, mode == Mode::Menu ? "閉じる" : "設定");
+    button(sideSecondary, "ホーム");
+    wide.pushSprite(0, 0);
+  } else if (!board::coreS3) cv.pushSprite(0, 0);
   else cv.pushRotateZoom(viewport.left + viewport.side / 2.0f, viewport.top + viewport.side / 2.0f,
                          0, viewport.zoom(), viewport.zoom());
   M5.Display.endWrite();
@@ -394,15 +433,15 @@ void drawMarks(rain::St s, float level, uint32_t now) {
   }
 }
 
-String fitLine(const String &t, int maxW) {
+String fitLine(const String &t, int maxW, M5Canvas &surface = cv) {
   String out = t;
   out.replace("\n", " ");
-  if (cv.textWidth(out) <= maxW) return out;
+  if (surface.textWidth(out) <= maxW) return out;
   while (out.length() > 3) {
     int n = out.length() - 1;
     while (n > 0 && ((uint8_t)out[n] & 0xC0) == 0x80) n--;
     out.remove(n);
-    if (cv.textWidth(out + "…") <= maxW) break;
+    if (surface.textWidth(out + "…") <= maxW) break;
   }
   return out + "…";
 }
@@ -456,9 +495,96 @@ void drawSubtitle(const String &l1, const String &l2) {
   if (l2.length()) cv.drawString(fitLine(l2, capChord(SUBT_Y2, 16)), CX, SUBT_Y2);
 }
 
+void pushWideFrame(uint32_t began) {
+  const uint32_t t0 = millis();
+  M5.Display.startWrite();
+  wide.pushSprite(0, 0);
+  M5.Display.endWrite();
+  lastPushMs = millis() - t0;
+  frameDone(began);
+}
+
+void drawWideStage(rain::St state, uint32_t now, float mouth) {
+  using namespace board::landscape;
+  wide.fillSprite(C_BG);
+  wide.fillRect(status.x, status.y, status.w, status.h, 0x212D);
+  cores3stage::draw(wide, state, now, mouth, rain::eyesClosed(now), rain::procKind());
+}
+
+void wideText(const String &text, int x, int y, int limit, uint16_t color) {
+  wide.setTextDatum(middle_center);
+  wide.setFont(&fonts::lgfxJapanGothicP_16);
+  wide.setTextColor(color);
+  if (text.length()) wide.drawString(fitLine(text, limit, wide), x, y);
+}
+
+void wideButton(board::Rect r, const String &text) {
+  wide.fillRoundRect(r.x, r.y, r.w, r.h, 8, 0x392E);
+  wideText(text, r.x + r.w / 2, r.y + r.h / 2, r.w - 6, C_FG);
+}
+
+void wideCaption(const String &line1, const String &line2) {
+  using namespace board::landscape;
+  wide.fillTriangle(stageX - 8, caption.y + 1, stageX + 8, caption.y + 1, stageX, caption.y - 8, 0xFF9C);
+  wide.fillRoundRect(caption.x, caption.y, caption.w, caption.h, 11, 0xFF9C);
+  wideText(line1, stageX, caption.y + (line2.length() ? 18 : 29), captionWidth, 0x18E8);
+  wideText(line2, stageX, caption.y + 40, captionWidth, 0x18E8);
+}
+
+void wideMeter(float level) {
+  const int strength = constrain(int(level * 54), 0, 54);
+  wide.fillRoundRect(253, 67, 54, 5, 2, 0x4A49);
+  if (strength > 0) wide.fillRoundRect(253, 67, strength, 5, 2, 0xFDD1);
+}
+
+const char *wideStatus(rain::St state, bool mic) {
+  using rain::St;
+  if (mic || state == St::Rec) return "聞き取り";
+  switch (state) {
+    case St::Asr: return "文字変換";
+    case St::Think: return "考え中";
+    case St::Speak: return "読み上げ";
+    case St::Happy: return "応答完了";
+    case St::Error: return "通信失敗";
+    case St::Approve: return "確認待ち";
+    default: return "待機中";
+  }
+}
+
+// Before either a status change or a playback transition, all CoreS3 frames
+// use the same stage. Neither the caption availability nor reply mode moves it.
+void drawWideTalk(rain::St state, bool mic, float mouth, float level,
+                  const String *line1, const String *line2, const spoken::Cue *cue,
+                  const String &detail, bool showStop, bool tapStops = false) {
+  const uint32_t now = millis();
+  drawWideStage(state, now, mouth);
+  wideText(wideStatus(state, mic), 280, 45, 72, mic ? 0xFDD1 : 0xB59F);
+  if (mic || state == rain::St::Rec) wideMeter(level);
+  if (showStop) wideButton(board::landscape::stop, "停止");
+  else if (tapStops) {
+    wideText("タップで", 280, 103, 72, C_FG);
+    wideText("停止", 280, 123, 72, C_FG);
+  }
+  if (line1 && line1->length()) {
+    wideCaption(*line1, line2 ? *line2 : String());
+    if (cue && !cue->visible(millis(), M5.Speaker.isPlaying(0))) {
+      drawWideTalk(rain::St::Think, mic, 0, level, nullptr, nullptr, nullptr, detail, showStop, tapStops);
+      return;
+    }
+  } else if (detail.length()) {
+    wideText(detail, board::landscape::stageX, 192, board::landscape::captionWidth, C_FG);
+  }
+  pushWideFrame(now);
+}
+
 // 会話の相棒の画面 1 コマ。prog: 輪の進み、level: 録音の音量、open: 読み上げの口の開き。
 // subtitle が真なら足元は字幕（title = 1 行目・sub = 2 行目）
 void drawTalkScreen(rain::St s, const String &title, uint16_t color, const String &sub, float prog, float level, float open, bool subtitle = false) {
+  if (wideReady && cfg.rain >= 3) {
+    drawWideTalk(s, s == rain::St::Rec, open, level, subtitle ? &title : nullptr,
+                 subtitle ? &sub : nullptr, nullptr, subtitle ? String() : (sub.length() ? sub : title), false);
+    return;
+  }
   uint32_t t0 = millis();
   cv.fillSprite(C_BG);
   drawRing(s, prog, t0);
@@ -475,6 +601,10 @@ constexpr int BUBBLE_TEXT_W = 254;
 void drawConversation(rain::St s, bool micOpen, float mouth, float level,
                       const String *line1, const String *line2, const spoken::Cue *captionCue) {
   const uint32_t now = millis();
+  if (wideReady) {
+    drawWideTalk(s, micOpen, mouth, level, line1, line2, captionCue, "", true);
+    return;
+  }
   cv.fillSprite(C_BG);
   const int w = cv.width(), h = cv.height();
   const int side = min(w, h);
@@ -594,6 +724,26 @@ String connLabel() {
 void drawIdleRain() {
   uint32_t t0 = millis();
   using rain::St;
+  if (wideReady && cfg.rain >= 3) {
+    using namespace board::landscape;
+    drawWideStage(idleRainState(), t0, 0);
+    char timeText[12] = "";
+    if (clockKnown()) {
+      struct tm t;
+      localTm(t);
+      snprintf(timeText, sizeof(timeText), "%02d:%02d", t.tm_hour, t.tm_min);
+    }
+    wideText(timeText, 280, 38, 70, 0xB59F);
+    wideButton(sidePrimary, "設定");
+    wideButton(sideSecondary, "ホーム");
+    const char *hint = st.ok && apId.length() ? "承認待ち・タップで開く" :
+                       st.ok && st.unreadReady ? "結果あり・タップで読む" :
+                       connState == 3 ? "登録をやり直してください" : "長押しして話す";
+    wideText(hint, stageX, 183, captionWidth, C_ACCENT);
+    wideText(connLabel(), stageX, 207, captionWidth, C_DIM);
+    pushWideFrame(t0);
+    return;
+  }
   cv.fillSprite(C_BG);
   rim(M5.Power.getBatteryLevel() / 100.0f);
   St rs = idleRainState();
@@ -1631,6 +1781,12 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
         drawConversation(playing ? rain::St::Speak : rain::St::Think, false, open, 0,
                          captionNow ? &sub.line(currentPage, 0) : nullptr,
                          captionNow ? &sub.line(currentPage, 1) : nullptr, captionNow ? &cue : nullptr);
+      } else if (rainUi && wideReady && cfg.rain >= 3) {
+        const bool captionNow = sub.pages() && cue.visible(lastFrame, playing);
+        const int p = captionNow ? sub.pageAt(cue.progress(lastFrame)) : 0;
+        drawWideTalk(playing ? rain::St::Speak : rain::St::Think, false, open, 0,
+                     captionNow ? &sub.line(p, 0) : nullptr, captionNow ? &sub.line(p, 1) : nullptr,
+                     captionNow ? &cue : nullptr, "", false, true);
       } else if (rainUi) {
         float prog = total > 0 ? (float)doneChunks / total : 0;
         if (shown && sub.pages())
@@ -1658,7 +1814,10 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     sub.total = 0;
     plainPage = -1;
     if (!(rainUi || plainUi) || !text.length()) return;
-    if (conversationRunning) {
+    if (wideReady && (conversationRunning || (rainUi && cfg.rain >= 3))) {
+      cv.setFont(&fonts::lgfxJapanGothicP_16);
+      buildSubtitle(sub, text, board::landscape::captionWidth - 16, board::landscape::captionWidth - 16);
+    } else if (conversationRunning) {
       cv.setFont(&fonts::lgfxJapanGothicP_24);
       buildSubtitle(sub, text, BUBBLE_TEXT_W - 24, BUBBLE_TEXT_W - 24);
     } else if (rainUi) {
@@ -1687,8 +1846,8 @@ void speakWith(ChunkFetch fetch, int total, uint32_t rate, const String *caption
     shownN = curN;
     shownRate = rate;
     playAt = millis();
-    if (conversationRunning) cue.start(cur, curN, shownRate, playAt);
-    else layout(curText);
+    if (conversationRunning || (rainUi && wideReady && cfg.rain >= 3)) cue.start(cur, curN, shownRate, playAt);
+    if (!conversationRunning) layout(curText);
     doneChunks = i;
     int16_t *next = nullptr;
     size_t nextN = 0;
@@ -1770,7 +1929,8 @@ void handleReply(const net::Reply &r) {
 bool conversationStop() {
   const auto t = touchNow();
   if (M5.BtnB.wasPressed() || M5.BtnPWR.wasClicked()
-       || (t.wasClicked() && t.x >= 171 && t.x <= 295 && t.y >= 350 && t.y <= 445)) {
+       || (t.wasClicked() && (wideReady ? board::landscape::stop.contains(t.x, t.y) :
+                           (t.x >= 171 && t.x <= 295 && t.y >= 350 && t.y <= 445)))) {
     conversationActive = false;
   }
   return !conversationActive;
@@ -2384,8 +2544,9 @@ const char *modeName() {
 
 // いま送ってある面（cv）を USB へ送る。M5BootLoader の tools/shot2png.py <記録> <png> で絵にする
 void shotOut() {
-  const uint8_t *px = (const uint8_t *)cv.getBuffer();
-  const int w = cv.width(), h = cv.height();
+  M5Canvas &visible = (wideReady && (conversationRunning || wideWorkspace())) ? wide : cv;
+  const uint8_t *px = (const uint8_t *)visible.getBuffer();
+  const int w = visible.width(), h = visible.height();
   if (!px || w < 1 || h < 1) {
     Serial.println("T SHOT ERR nobuf");
     return;
@@ -2445,9 +2606,22 @@ void testLine(char *ln) {
   } else if (sscanf(ln, "t %11s %d %d", b, &x, &y) == 3 && (!strcmp(b, "tap") || !strcmp(b, "rawtap"))) {
     if (!strcmp(b, "rawtap")) {
       launcher::touchFix(x, y);
-      if (!viewport.contains(x, y)) return;
-      x = viewport.logicalX(x);
-      y = viewport.logicalY(y);
+      if (wideReady && conversationRunning) {
+        if (!board::Rect{0, 0, board::landscape::width, board::landscape::height}.contains(x, y)) return;
+      } else if (wideWorkspace()) {
+        using namespace board::landscape;
+        if (sidePanel.contains(x, y)) x += auxiliaryOffset;
+        else {
+          const auto pane = board::fit(height, height);
+          if (!pane.contains(x,y)) return;
+          x = pane.logicalX(x);
+          y = pane.logicalY(y);
+        }
+      } else {
+        if (!viewport.contains(x, y)) return;
+        x = viewport.logicalX(x);
+        y = viewport.logicalY(y);
+      }
     }
     launcher::vtap(x, y);
     Serial.printf("T OK tap %d %d\n", x, y);
@@ -2540,7 +2714,6 @@ void setup() {
   M5.Display.setBrightness(brightVal());
   cv.setColorDepth(16);
   cv.setPsram(true);
-  viewport = board::fit(M5.Display.width(), M5.Display.height());
   if (!cv.createSprite(W, W)) {
     Serial.println("[companion] display framebuffer unavailable");
     launcher::back();
@@ -2548,6 +2721,14 @@ void setup() {
   }
   M5.Display.fillScreen(0);
   cv.setPivot(CX, CY);
+  if (board::coreS3 && M5.Display.width() == board::landscape::height &&
+      M5.Display.height() == board::landscape::width) M5.Display.setRotation(1);
+  viewport = board::fit(M5.Display.width(), M5.Display.height());
+  if (board::coreS3 && board::landscape::supported(M5.Display.width(), M5.Display.height())) {
+    wide.setColorDepth(16);
+    wide.setPsram(true);
+    wideReady = wide.createSprite(board::landscape::width, board::landscape::height) != nullptr;
+  }
   psramSelfTest();
   if (!rain::begin()) logErr("相棒の絵を読めません（文字の画面になります）");
   readCoredump();
@@ -2612,6 +2793,25 @@ void loop() {
     return;
   }
   if (launcher::settingsKeysHeld()) {   // 2 つのキーを押している間は、単独のキーの操作（話し始め・戻る）を動かさない
+    delay(10);
+    return;
+  }
+
+  if (wideWorkspace() && (t.state != m5::touch_state_t::none) &&
+      (t.x >= board::landscape::auxiliaryOffset ||
+                          t.base_x >= board::landscape::auxiliaryOffset)) {
+    using namespace board::landscape;
+    if (t.wasClicked() && t.base_x >= auxiliaryOffset && t.x >= auxiliaryOffset) {
+      const int x = t.x - auxiliaryOffset, base = t.base_x - auxiliaryOffset;
+      if (sidePrimary.contains(x, t.y) && sidePrimary.contains(base, t.base_y)) {
+        if (mode == Mode::Menu) goIdle();
+        else openMenu();
+        show();
+      } else if (sideSecondary.contains(x, t.y) && sideSecondary.contains(base, t.base_y)) {
+        backToHome();
+      }
+    }
+    powerTick();
     delay(10);
     return;
   }

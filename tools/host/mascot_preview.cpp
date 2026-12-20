@@ -5,14 +5,15 @@
 #include <cstring>
 #include <cmath>
 #include <initializer_list>
-#include "mascot.h"
+#include "CoreS3Stage.h"
 struct G {
  int n=0, w,h;
  void p(int x,int y) { if(x<0||x>=w||y<0||y>=h) __builtin_trap(); }
  static unsigned rgb(unsigned c){return ((c>>11)*255/31)<<16|((c>>5&63)*255/63)<<8|(c&31)*255/31;}
- void fillEllipse(int x,int y,int a,int b,unsigned c){++n;p(x-a,y-b);p(x+a,y+b);printf("<ellipse cx='%d' cy='%d' rx='%d' ry='%d' fill='#%06X'/>",x,y,a,b,rgb(c));}
+ void fillEllipse(int x,int y,int a,int b,unsigned c){++n;p(x-a,y-b);p(x+a-1,y+b-1);printf("<ellipse cx='%d' cy='%d' rx='%d' ry='%d' fill='#%06X'/>",x,y,a,b,rgb(c));}
  void fillCircle(int x,int y,int r,unsigned c){fillEllipse(x,y,r,r,c);}  // 1 命令として数える（fillEllipse が数える）
- void fillRoundRect(int x,int y,int a,int b,int r,unsigned c){++n;p(x,y);p(x+a,y+b);printf("<rect x='%d' y='%d' width='%d' height='%d' rx='%d' fill='#%06X'/>",x,y,a,b,r,rgb(c));}
+ void drawCircle(int x,int y,int r,unsigned c){++n;p(x-r,y-r);p(x+r,y+r);printf("<circle cx='%d' cy='%d' r='%d' fill='none' stroke='#%06X'/>",x,y,r,rgb(c));}
+ void fillRoundRect(int x,int y,int a,int b,int r,unsigned c){++n;p(x,y);p(x+a-1,y+b-1);printf("<rect x='%d' y='%d' width='%d' height='%d' rx='%d' fill='#%06X'/>",x,y,a,b,r,rgb(c));}
  void drawLine(int x,int y,int a,int b,unsigned c){++n;p(x,y);p(a,b);printf("<line x1='%d' y1='%d' x2='%d' y2='%d' stroke='#%06X' stroke-width='2'/>",x,y,a,b,rgb(c));}
  void fillTriangle(int x0,int y0,int x1,int y1,int x2,int y2,unsigned c){++n;p(x0,y0);p(x1,y1);p(x2,y2);printf("<polygon points='%d,%d %d,%d %d,%d' fill='#%06X'/>",x0,y0,x1,y1,x2,y2,rgb(c));}
  // 太線: 丸い端・太さ 2r（M5GFX の draw_wedgeline の r は半径）
@@ -54,7 +55,7 @@ int main(int argc,char**argv){
  const char*who=argc>1&&strcmp(argv[1],"core")!=0?argv[1]:"komugi";
  bool core=false;for(int i=1;i<argc;++i)if(!strcmp(argv[i],"core"))core=true;
  const bool round=!core;const int w=round?466:320,h=round?466:240;
- if(!strcmp(who,"moja")) sheet(round,w,h,[](G&g,int w,int h,raincore::St s,uint32_t n,float v,bool b){mascot::drawKind(g,4,w,h,s,n,v,b);},who);
- else if(!strcmp(who,"kururi")) sheet(round,w,h,[](G&g,int w,int h,raincore::St s,uint32_t n,float v,bool b){mascot::drawKind(g,5,w,h,s,n,v,b);},who);
- else sheet(round,w,h,[](G&g,int w,int h,raincore::St s,uint32_t n,float v,bool b){mascot::drawKind(g,3,w,h,s,n,v,b);},who);
+ if(!strcmp(who,"moja")) sheet(round,w,h,[](G&g,int w,int h,raincore::St s,uint32_t n,float v,bool b){if(w==320) cores3stage::draw(g,s,n,v,b,4); else mascot::drawKind(g,4,w,h,s,n,v,b);},who);
+ else if(!strcmp(who,"kururi")) sheet(round,w,h,[](G&g,int w,int h,raincore::St s,uint32_t n,float v,bool b){if(w==320) cores3stage::draw(g,s,n,v,b,5); else mascot::drawKind(g,5,w,h,s,n,v,b);},who);
+ else sheet(round,w,h,[](G&g,int w,int h,raincore::St s,uint32_t n,float v,bool b){if(w==320) cores3stage::draw(g,s,n,v,b); else mascot::drawKind(g,3,w,h,s,n,v,b);},who);
 }

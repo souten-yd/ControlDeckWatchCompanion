@@ -43,6 +43,17 @@ struct Viewport {
   constexpr int logicalY(int y) const { return (y - top) * logicalSize / side; }
   constexpr float zoom() const { return static_cast<float>(side) / logicalSize; }
 };
+// A centered square does not overwrite margins of an earlier full-panel frame.
+struct FrameLayout {
+  bool wide = false;
+  void presentedWide() { wide = true; }
+  template<class Clear, class Push>
+  void presentSquare(Clear clear, Push push) {
+    if (wide) clear();
+    push();
+    wide = false;
+  }
+};
 constexpr Viewport fit(int w, int h) {
   const int side = w < h ? w : h;
   return {side, (w - side) / 2, (h - side) / 2};

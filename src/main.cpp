@@ -41,6 +41,7 @@ Settings cfg;
 M5Canvas cv(&M5.Display);
 M5Canvas wide(&M5.Display);
 bool wideReady = false;
+board::FrameLayout frameLayout;
 board::Viewport viewport = board::fit(W, W);
 bool touchInViewport = false;
 Mode mode = Mode::Idle;
@@ -338,7 +339,7 @@ void present() {
     wide.setTextDatum(middle_center);
     wide.setFont(&fonts::lgfxJapanGothicP_20);
     wide.setTextColor(0xB59F);
-    wide.drawString(mode == Mode::Setup ? "登録" : "こむぎ", 280, 37);
+    wide.drawString(mode == Mode::Setup ? "登録" : mode == Mode::Menu ? "設定" : "ホーム", 280, 37);
     const auto button = [](board::Rect r, const char *text) {
       wide.fillRoundRect(r.x, r.y, r.w, r.h, 8, 0x392E);
       wide.setTextColor(C_FG);
@@ -347,9 +348,12 @@ void present() {
     button(sidePrimary, mode == Mode::Menu ? "閉じる" : "設定");
     button(sideSecondary, "ホーム");
     wide.pushSprite(0, 0);
+    frameLayout.presentedWide();
   } else if (!board::coreS3) cv.pushSprite(0, 0);
-  else cv.pushRotateZoom(viewport.left + viewport.side / 2.0f, viewport.top + viewport.side / 2.0f,
-                         0, viewport.zoom(), viewport.zoom());
+  else frameLayout.presentSquare(
+    [] { M5.Display.fillScreen(C_BG); },
+    [] { cv.pushRotateZoom(viewport.left + viewport.side / 2.0f, viewport.top + viewport.side / 2.0f,
+                          0, viewport.zoom(), viewport.zoom()); });
   M5.Display.endWrite();
   lastPushMs = millis() - t0;
 }
@@ -499,6 +503,7 @@ void pushWideFrame(uint32_t began) {
   const uint32_t t0 = millis();
   M5.Display.startWrite();
   wide.pushSprite(0, 0);
+  frameLayout.presentedWide();
   M5.Display.endWrite();
   lastPushMs = millis() - t0;
   frameDone(began);
@@ -2544,7 +2549,7 @@ const char *modeName() {
 
 // いま送ってある面（cv）を USB へ送る。M5BootLoader の tools/shot2png.py <記録> <png> で絵にする
 void shotOut() {
-  M5Canvas &visible = (wideReady && (conversationRunning || wideWorkspace())) ? wide : cv;
+  M5Canvas &visible = frameLayout.wide ? wide : cv;
   const uint8_t *px = (const uint8_t *)visible.getBuffer();
   const int w = visible.width(), h = visible.height();
   if (!px || w < 1 || h < 1) {

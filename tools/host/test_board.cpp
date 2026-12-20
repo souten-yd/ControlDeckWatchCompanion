@@ -1,4 +1,6 @@
 #include "Board.h"
+#include <array>
+#include <cassert>
 
 constexpr auto watch = board::fit(466, 466);
 static_assert(watch.left == 0 && watch.top == 0 && watch.zoom() == 1);
@@ -25,4 +27,21 @@ static_assert(wide::supported(320, 240) && !wide::supported(240, 320) && !wide::
 static_assert(wide::stageX + wide::stageRadius < wide::sidePanel.x);
 static_assert(wide::stageX == wide::caption.x + wide::caption.w / 2);
 static_assert(wide::stageY + wide::stageRadius < wide::caption.y - 8);
-int main() {}
+int main() {
+  board::FrameLayout f;
+  std::array<int,320> row{};
+  int clears=0;
+  auto clear=[&]{row.fill(0); ++clears;};
+  auto push=[&]{for (int x=core.left; x<core.left+core.side; ++x) row[x]=2;};
+  f.presentSquare(clear,push);
+  assert(!f.wide && clears==0);
+  for(int i=0;i<4;++i) { // Reader, News, Map and Approve share centered presentation
+    row.fill(1);
+    f.presentedWide();
+    f.presentSquare(clear,push);
+    assert(!f.wide && clears==i+1);
+    for(int x=0;x<320;++x) assert(row[x] == (core.contains(x,0) ? 2 : 0));
+    f.presentSquare(clear,push);
+    assert(clears==i+1);
+  }
+}

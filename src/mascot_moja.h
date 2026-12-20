@@ -5,13 +5,11 @@
 
 namespace mascot_moja {
 template<class G>
-void draw(G &gr, int w, int h, raincore::St state, uint32_t now, float voice, bool blink) {
+void drawAt(G &gr, int side, float cx, float cy, raincore::St state, uint32_t now, float voice, bool blink) {
   using raincore::St;
   using namespace mfx;
-  const int side = w < h ? w : h;
   if (side < 64) return;
   const float scale = side / 466.0f;
-  const float cx = w * 0.5f, cy = h * 0.5f - 14 * scale;
   const float t = static_cast<float>(now % 360000U);
   voice = clampf(voice, 0, 1);
   constexpr uint16_t FUR = c565(0x6FD9A8), FURD = c565(0x3A9C78), BELLY = c565(0xC6F6DC), FOOT = c565(0xFFA24A);
@@ -126,5 +124,10 @@ void draw(G &gr, int w, int h, raincore::St state, uint32_t now, float voice, bo
     }
     default: break;
   }
+}
+template<class G>
+void draw(G &g, int w, int h, raincore::St state, uint32_t now, float voice, bool blink) {
+  const int side = w < h ? w : h;
+  drawAt(g, side, w * 0.5f, h * 0.5f - 14 * (side / 466.0f), state, now, voice, blink);
 }
 }  // namespace mascot_moja

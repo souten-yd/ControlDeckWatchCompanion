@@ -45,13 +45,18 @@ struct Viewport {
 };
 // A centered square does not overwrite margins of an earlier full-panel frame.
 struct FrameLayout {
-  bool wide = false;
-  void presentedWide() { wide = true; }
+  bool wide = false, valid = false;
+  void presentedWide() { wide = valid = true; }
+  template<class Surface>
+  Surface *last(Surface &square, Surface &native) const {
+    return valid ? (wide ? &native : &square) : nullptr;
+  }
   template<class Clear, class Push>
   void presentSquare(Clear clear, Push push) {
     if (wide) clear();
     push();
     wide = false;
+    valid = true;
   }
 };
 constexpr Viewport fit(int w, int h) {

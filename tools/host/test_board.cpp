@@ -31,15 +31,18 @@ int main() {
   board::FrameLayout f;
   std::array<int,320> row{};
   int clears=0;
+  const int staleSquare=17, native=39;
+  assert(f.last(staleSquare,native)==nullptr);
   auto clear=[&]{row.fill(0); ++clears;};
   auto push=[&]{for (int x=core.left; x<core.left+core.side; ++x) row[x]=2;};
   f.presentSquare(clear,push);
-  assert(!f.wide && clears==0);
+  assert(!f.wide && clears==0 && *f.last(staleSquare,native)==17);
   for(int i=0;i<4;++i) { // Reader, News, Map and Approve share centered presentation
     row.fill(1);
     f.presentedWide();
+    assert(*f.last(staleSquare,native)==39);
     f.presentSquare(clear,push);
-    assert(!f.wide && clears==i+1);
+    assert(!f.wide && clears==i+1 && *f.last(staleSquare,native)==17);
     for(int x=0;x<320;++x) assert(row[x] == (core.contains(x,0) ? 2 : 0));
     f.presentSquare(clear,push);
     assert(clears==i+1);

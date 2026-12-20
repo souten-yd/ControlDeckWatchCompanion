@@ -349,7 +349,7 @@ void present() {
     button(sideSecondary, "ホーム");
     wide.pushSprite(0, 0);
     frameLayout.presentedWide();
-  } else if (!board::coreS3) cv.pushSprite(0, 0);
+  } else if (!board::coreS3) frameLayout.presentSquare([] {}, [] { cv.pushSprite(0, 0); });
   else frameLayout.presentSquare(
     [] { M5.Display.fillScreen(C_BG); },
     [] { cv.pushRotateZoom(viewport.left + viewport.side / 2.0f, viewport.top + viewport.side / 2.0f,
@@ -1410,12 +1410,15 @@ bool sendScreenshot() {
     logErr("画面の写し: " + why + " (heap " + String(ESP.getFreeHeap()) + " psram " + String(ESP.getFreePsram()) + ")");
     return false;
   };
+  auto *presented = frameLayout.last(cv, wide);
+  if (!presented || !presented->getBuffer() || presented->width() < 2 || presented->height() < 2)
+    return fail("表示された画面がありません");
   M5Canvas small(&M5.Display);
   small.setColorDepth(16);
   small.setPsram(true);
-  if (!small.createSprite(cv.width() / 2, cv.height() / 2)) return fail("縮小用の絵を取れません");
+  if (!small.createSprite(presented->width() / 2, presented->height() / 2)) return fail("縮小用の絵を取れません");
   small.fillSprite(0);
-  cv.pushRotateZoom(&small, small.width() / 2.0f, small.height() / 2.0f, 0, 0.5f, 0.5f);
+  presented->pushRotateZoom(&small, small.width() / 2.0f, small.height() / 2.0f, 0, 0.5f, 0.5f);
   size_t len = 0;
   String how = "png";
   uint8_t *png = (uint8_t *)small.createPng(&len);
@@ -2549,9 +2552,9 @@ const char *modeName() {
 
 // いま送ってある面（cv）を USB へ送る。M5BootLoader の tools/shot2png.py <記録> <png> で絵にする
 void shotOut() {
-  M5Canvas &visible = frameLayout.wide ? wide : cv;
-  const uint8_t *px = (const uint8_t *)visible.getBuffer();
-  const int w = visible.width(), h = visible.height();
+  auto *visible = frameLayout.last(cv, wide);
+  const uint8_t *px = visible ? (const uint8_t *)visible->getBuffer() : nullptr;
+  const int w = visible ? visible->width() : 0, h = visible ? visible->height() : 0;
   if (!px || w < 1 || h < 1) {
     Serial.println("T SHOT ERR nobuf");
     return;
